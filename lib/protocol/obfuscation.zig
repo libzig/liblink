@@ -451,9 +451,9 @@ test "decryptEnvelope - invalid nonce" {
     const allocator = testing.allocator;
 
     var envelope = ObfuscatedEnvelope{
-        .nonce = [_]u8{0x00} ** obfs_nonce_size, // High bit NOT set
+        .nonce = @splat(0x00), // High bit NOT set
         .payload = try allocator.alloc(u8, 16),
-        .tag = [_]u8{0x00} ** obfs_tag_size,
+        .tag = @splat(0x00),
     };
     defer allocator.free(envelope.payload);
 
@@ -538,7 +538,7 @@ test "deserializeEnvelope - too short" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const short_data = [_]u8{0x80} ** 16; // Only 16 bytes, needs at least 32
+    const short_data: [16]u8 = @splat(0x80); // Only 16 bytes, needs at least 32
     const result = deserializeEnvelope(allocator, &short_data);
 
     try testing.expectError(error.InvalidPayload, result);

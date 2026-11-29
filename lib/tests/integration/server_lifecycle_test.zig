@@ -3,7 +3,7 @@ const testing = std.testing;
 const liblink = @import("../../liblink.zig");
 
 fn chooseTestPort() u16 {
-    const ts: u64 = @intCast(std.time.nanoTimestamp());
+    const ts: u64 = @intCast(liblink.compat.nanoTimestamp());
     const base: u16 = 42000;
     return base + @as(u16, @intCast(ts % 1500));
 }
@@ -24,7 +24,7 @@ test "Integration: listener shutdown rejects acceptConnection" {
     const allocator = testing.allocator;
     const port = chooseTestPort();
 
-    const ed_keypair = std.crypto.sign.Ed25519.KeyPair.generate();
+    const ed_keypair = std.crypto.sign.Ed25519.KeyPair.generate(liblink.compat.io());
     var host_private_key: [64]u8 = undefined;
     @memcpy(&host_private_key, &ed_keypair.secret_key.bytes);
 

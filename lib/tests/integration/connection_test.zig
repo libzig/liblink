@@ -22,7 +22,7 @@ fn encodePublicKeyBlob(allocator: std.mem.Allocator, public_key: *const [32]u8) 
 test "Integration: publickey auth two-step roundtrip" {
     const allocator = testing.allocator;
 
-    const ed = std.crypto.sign.Ed25519.KeyPair.generate();
+    const ed = std.crypto.sign.Ed25519.KeyPair.generate(liblink.compat.io());
     var private_key: [64]u8 = undefined;
     @memcpy(&private_key, &ed.secret_key.bytes);
 

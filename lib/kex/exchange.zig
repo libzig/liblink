@@ -191,11 +191,7 @@ pub const ClientKeyExchange = struct {
         errdefer self.allocator.free(host_fingerprint);
 
         // Verify server host key against trusted fingerprint set (if configured)
-        try verifyTrustedHostKey(
-            self.allocator,
-            server_data.host_key,
-            self.init_message.?.trusted_fingerprints,
-        );
+        try verifyTrustedHostKey(host_fingerprint, self.init_message.?.trusted_fingerprints);
 
         // Derive QUIC secrets
         const quic_secrets = try shared_secrets.deriveQuicSecrets(
@@ -569,21 +565,17 @@ fn verifyServerSignature(
     }
 }
 
-fn verifyTrustedHostKey(
-    allocator: Allocator,
-    host_key_blob: []const u8,
-    trusted_fingerprints: []const []const u8,
-) !void {
+fn verifyTrustedHostKey(observed_fingerprint: []const u8, trusted_fingerprints: []const []const u8) !void {
     if (trusted_fingerprints.len == 0) return;
 
-    const fingerprint = try computeHostKeyFingerprint(allocator, host_key_blob);
-    defer allocator.free(fingerprint);
-
     for (trusted_fingerprints) |trusted| {
-        if (std.mem.eql(u8, trusted, fingerprint)) return;
+        if (std.mem.eql(u8, trusted, observed_fingerprint)) return;
     }
 
-    std.log.warn("Untrusted server host key fingerprint: {s}", .{fingerprint});
+    std.debug.print("Server host key mismatch. observed fingerprint: {s}\n", .{observed_fingerprint});
+    for (trusted_fingerprints) |trusted| {
+        std.debug.print("Trusted fingerprint from known_hosts: {s}\n", .{trusted});
+    }
     return error.UntrustedHostKey;
 }
 
@@ -621,7 +613,7 @@ test "Ed25519 signature round-trip" {
 
     // Generate a valid Ed25519 keypair
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(std.Io.Threaded.global_single_threaded.io());
 
     // Convert to our format
     var private_key: [64]u8 = undefined;
@@ -684,7 +676,7 @@ test "Full key exchange - client and server" {
 
     // Generate a valid Ed25519 keypair
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(std.Io.Threaded.global_single_threaded.io());
 
     // Convert to our format - Ed25519 secret key includes public key in bytes[32..64]
     var host_private_key: [64]u8 = undefined;
@@ -729,7 +721,7 @@ test "Full key exchange - trusted host fingerprint enforcement" {
 
     // Generate server host keypair
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(std.Io.Threaded.global_single_threaded.io());
 
     var host_private_key: [64]u8 = undefined;
     @memcpy(&host_private_key, &ed_keypair.secret_key.bytes);

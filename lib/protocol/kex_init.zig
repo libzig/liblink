@@ -400,7 +400,7 @@ test "SshQuicInit - decode too small packet" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const small_data = [_]u8{1} ** 100; // Only 100 bytes
+    const small_data: [100]u8 = @splat(1); // Only 100 bytes
     const result = SshQuicInit.decode(allocator, &small_data);
 
     try testing.expectError(error.PacketTooSmall, result);

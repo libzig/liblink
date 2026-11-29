@@ -89,8 +89,8 @@ test "deriveQuicSecrets - basic functionality" {
     const allocator = testing.allocator;
 
     // Test vectors
-    const shared_secret_k: [32]u8 = [_]u8{0x42} ** 32;
-    const exchange_hash_h: [32]u8 = [_]u8{0x99} ** 32;
+    const shared_secret_k: [32]u8 = @splat(0x42);
+    const exchange_hash_h: [32]u8 = @splat(0x99);
 
     var client_secret: [32]u8 = undefined;
     var server_secret: [32]u8 = undefined;
@@ -130,8 +130,8 @@ test "deriveQuicSecrets - deterministic" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const shared_secret_k: [32]u8 = [_]u8{0x12} ** 32;
-    const exchange_hash_h: [32]u8 = [_]u8{0x34} ** 32;
+    const shared_secret_k: [32]u8 = @splat(0x12);
+    const exchange_hash_h: [32]u8 = @splat(0x34);
 
     // Derive twice
     var client_secret1: [32]u8 = undefined;
@@ -163,9 +163,9 @@ test "deriveQuicSecrets - different inputs produce different outputs" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const shared_secret_k1: [32]u8 = [_]u8{0x11} ** 32;
-    const shared_secret_k2: [32]u8 = [_]u8{0x22} ** 32;
-    const exchange_hash_h: [32]u8 = [_]u8{0x99} ** 32;
+    const shared_secret_k1: [32]u8 = @splat(0x11);
+    const shared_secret_k2: [32]u8 = @splat(0x22);
+    const exchange_hash_h: [32]u8 = @splat(0x99);
 
     var client_secret1: [32]u8 = undefined;
     var server_secret1: [32]u8 = undefined;
@@ -242,7 +242,7 @@ test "deriveSessionId - basic functionality" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const exchange_hash: [32]u8 = [_]u8{0xAB} ** 32;
+    const exchange_hash: [32]u8 = @splat(0xAB);
 
     const session_id = try deriveSessionId(allocator, &exchange_hash);
     defer allocator.free(session_id);

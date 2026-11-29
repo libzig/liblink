@@ -1,8 +1,6 @@
 const std = @import("std");
-const c = @cImport({
-    @cInclude("grp.h");
-    @cInclude("pwd.h");
-});
+const c = std.c;
+const compat = @import("../compat.zig");
 
 pub const UserAccount = struct {
     allocator: std.mem.Allocator,
@@ -20,19 +18,18 @@ pub const UserAccount = struct {
 };
 
 pub fn lookup(allocator: std.mem.Allocator, username: []const u8) !UserAccount {
-    const username_z = try allocator.dupeZ(u8, username);
+    const username_z = try allocator.dupeSentinel(u8, username, 0);
     errdefer allocator.free(username_z);
 
     const pw_ptr = c.getpwnam(username_z.ptr) orelse return error.UserNotFound;
     const pw = pw_ptr.*;
 
-    if (pw.pw_dir == null or pw.pw_shell == null) {
-        return error.InvalidUserRecord;
-    }
+    const dir_ptr = pw.dir orelse return error.InvalidUserRecord;
+    const shell_ptr = pw.shell orelse return error.InvalidUserRecord;
 
-    const home_z = try allocator.dupeZ(u8, std.mem.span(pw.pw_dir));
+    const home_z = try allocator.dupeSentinel(u8, std.mem.span(dir_ptr), 0);
     errdefer allocator.free(home_z);
-    const shell_z = try allocator.dupeZ(u8, std.mem.span(pw.pw_shell));
+    const shell_z = try allocator.dupeSentinel(u8, std.mem.span(shell_ptr), 0);
     errdefer allocator.free(shell_z);
 
     return .{
@@ -40,8 +37,8 @@ pub fn lookup(allocator: std.mem.Allocator, username: []const u8) !UserAccount {
         .username_z = username_z,
         .home_z = home_z,
         .shell_z = shell_z,
-        .uid = pw.pw_uid,
-        .gid = pw.pw_gid,
+        .uid = pw.uid,
+        .gid = pw.gid,
     };
 }
 
@@ -50,11 +47,11 @@ pub fn applyIdentity(account: *const UserAccount) !void {
 }
 
 pub fn applyIdentityRaw(username_z: [*:0]const u8, uid: std.posix.uid_t, gid: std.posix.gid_t) !void {
-    if (c.initgroups(username_z, @intCast(gid)) != 0) {
+    if (compat.initgroups(username_z, gid) != 0) {
         return error.InitGroupsFailed;
     }
-    try std.posix.setregid(gid, gid);
-    try std.posix.setreuid(uid, uid);
+    try compat.setregid(gid, gid);
+    try compat.setreuid(uid, uid);
 }
 
 pub fn runCommandAsUser(
@@ -62,30 +59,48 @@ pub fn runCommandAsUser(
     account: *const UserAccount,
     command: []const u8,
     max_output_bytes: usize,
-) !std.process.Child.RunResult {
+) !std.process.RunResult {
     const argv = [_][]const u8{ account.shell_z, "-c", command };
+    const io = compat.io();
 
-    var child = std.process.Child.init(&argv, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    child.cwd = account.home_z;
-    child.uid = account.uid;
-    child.gid = account.gid;
+    var child = try std.process.spawn(io, .{
+        .argv = &argv,
+        .cwd = .{ .path = account.home_z },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .uid = if (compat.getuid() == 0) account.uid else null,
+        .gid = if (compat.getuid() == 0) account.gid else null,
+    });
+    errdefer child.kill(io);
 
-    try child.spawn();
+    var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var multi_reader: std.Io.File.MultiReader = undefined;
+    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer multi_reader.deinit();
 
-    var stdout: std.ArrayList(u8) = .empty;
-    errdefer stdout.deinit(allocator);
-    var stderr: std.ArrayList(u8) = .empty;
-    errdefer stderr.deinit(allocator);
+    const stdout_reader = multi_reader.reader(0);
+    const stderr_reader = multi_reader.reader(1);
 
-    try child.collectOutput(allocator, &stdout, &stderr, max_output_bytes);
+    while (multi_reader.fill(64, .none)) |_| {
+        if (stdout_reader.buffered().len > max_output_bytes) return error.StreamTooLong;
+        if (stderr_reader.buffered().len > max_output_bytes) return error.StreamTooLong;
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => |e| return e,
+    }
+
+    try multi_reader.checkAnyError();
+
+    const stdout_slice = try multi_reader.toOwnedSlice(0);
+    errdefer allocator.free(stdout_slice);
+    const stderr_slice = try multi_reader.toOwnedSlice(1);
+    errdefer allocator.free(stderr_slice);
 
     return .{
-        .term = try child.wait(),
-        .stdout = try stdout.toOwnedSlice(allocator),
-        .stderr = try stderr.toOwnedSlice(allocator),
+        .term = try child.wait(io),
+        .stdout = stdout_slice,
+        .stderr = stderr_slice,
     };
 }
 
@@ -96,7 +111,7 @@ test "lookup rejects unknown user" {
 
 test "runCommandAsUser executes command in account shell" {
     const allocator = std.testing.allocator;
-    const username_owned = std.process.getEnvVarOwned(allocator, "USER") catch null;
+    const username_owned = compat.getEnvVarOwned(allocator, "USER") catch null;
     defer if (username_owned) |u| allocator.free(u);
     const username = username_owned orelse "root";
 

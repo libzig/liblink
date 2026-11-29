@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const compat = @import("../compat.zig");
 
 /// SSH Key File Parser
 ///
@@ -36,10 +37,10 @@ pub const ParsedKey = struct {
 /// Format: OpenSSH private key format (RFC 4716 style)
 pub fn parsePrivateKeyFile(allocator: Allocator, file_path: []const u8) !ParsedKey {
     // Read the key file
-    const file = try std.fs.cwd().openFile(file_path, .{});
-    defer file.close();
+    const file = try compat.openFile(file_path, .{});
+    defer compat.closeFile(file);
 
-    const content = try file.readToEndAlloc(allocator, 1024 * 1024); // Max 1MB
+    const content = try compat.fileReadToEndAlloc(file, allocator, 1024 * 1024); // Max 1MB
     defer allocator.free(content);
 
     return try parsePrivateKey(allocator, content);
@@ -62,7 +63,7 @@ pub fn parsePrivateKey(allocator: Allocator, content: []const u8) !ParsedKey {
     const base64_data = content[data_start + openssh_header.len .. data_end];
 
     // Strip whitespace/newlines and decode base64 as a single block
-    var stripped = std.ArrayListUnmanaged(u8){};
+    var stripped: std.ArrayList(u8) = .empty;
     defer stripped.deinit(allocator);
 
     for (base64_data) |ch| {
@@ -77,7 +78,7 @@ pub fn parsePrivateKey(allocator: Allocator, content: []const u8) !ParsedKey {
     defer allocator.free(decoded_buf);
     try decoder.decode(decoded_buf, stripped.items);
 
-    var decoded = std.ArrayListUnmanaged(u8){};
+    var decoded: std.ArrayList(u8) = .empty;
     defer decoded.deinit(allocator);
     try decoded.appendSlice(allocator, decoded_buf[0..decoded_len]);
 

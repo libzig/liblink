@@ -215,7 +215,7 @@ pub const UserauthFailure = struct {
         defer allocator.free(name_list);
 
         // Parse comma-separated list
-        var methods = std.ArrayListUnmanaged([]const u8){};
+        var methods: std.ArrayList([]const u8) = .empty;
         errdefer {
             for (methods.items) |method| {
                 allocator.free(method);

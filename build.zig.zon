@@ -1,11 +1,11 @@
 .{
     .name = .liblink,
-    .version = "0.0.13",
+    .version = "0.0.14",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .libfast = .{
-            .url = "git+https://github.com/bresilla/libfast#0.0.16",
-            .hash = "libfast-0.0.16-BoxUpZaTDAClNv5M5VImaQ06w2vVSI5HSbOADKDNqIXq",
-            // .path = "../libfast",
+            .url = "git+https://github.com/libzig/libfast#0.0.17",
+            .hash = "libfast-0.0.17-BoxUpdS4DAByHqmUjDhKPTB0tWJ_Fe0vLp2lZUYBaRLz",
         },
     },
     .paths = .{

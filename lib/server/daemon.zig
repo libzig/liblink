@@ -1,13 +1,9 @@
 const std = @import("std");
-const c = @cImport({
-    @cInclude("fcntl.h");
-    @cInclude("sys/stat.h");
-    @cInclude("unistd.h");
-});
+const compat = @import("../compat.zig");
 
 pub fn pidFilePath(allocator: std.mem.Allocator) ![]u8 {
-    const uid = std.posix.getuid();
-    const runtime_dir = std.process.getEnvVarOwned(allocator, "XDG_RUNTIME_DIR") catch |err| switch (err) {
+    const uid = compat.getuid();
+    const runtime_dir = compat.getEnvVarOwned(allocator, "XDG_RUNTIME_DIR") catch |err| switch (err) {
         error.EnvironmentVariableNotFound => null,
         else => return err,
     };
@@ -19,34 +15,32 @@ pub fn pidFilePath(allocator: std.mem.Allocator) ![]u8 {
     return std.fmt.allocPrint(allocator, "/tmp/liblink-server-{}.pid", .{uid});
 }
 
-pub fn writePidFile(allocator: std.mem.Allocator, pid: std.process.Child.Id) !void {
+pub fn writePidFile(allocator: std.mem.Allocator, pid: std.posix.pid_t) !void {
     const pid_file = try pidFilePath(allocator);
     defer allocator.free(pid_file);
 
-    var file = try std.fs.cwd().createFile(pid_file, .{ .truncate = true, .mode = 0o600 });
-    defer file.close();
+    const file = try compat.createFile(pid_file, .{ .truncate = true, .permissions = .fromMode(0o600) });
+    defer compat.closeFile(file);
 
     var buffer: [32]u8 = undefined;
     const pid_text = try std.fmt.bufPrint(&buffer, "{}\n", .{pid});
-    try file.writeAll(pid_text);
+    try compat.fileWriteAll(file, pid_text);
 }
 
 fn validatePidFile(path: []const u8, allocator: std.mem.Allocator) !void {
-    const path_z = try allocator.dupeZ(u8, path);
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
     defer allocator.free(path_z);
 
-    const fd = c.open(path_z.ptr, c.O_RDONLY | c.O_NOFOLLOW | c.O_CLOEXEC);
-    if (fd < 0) return error.FileNotFound;
-    defer _ = c.close(fd);
+    const fd = compat.openZ(path_z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .CLOEXEC = true }, 0) catch return error.FileNotFound;
+    defer compat.closeFd(fd);
 
-    var st: c.struct_stat = undefined;
-    if (c.fstat(fd, &st) != 0) return error.FileNotFound;
+    const st = compat.fstatFd(fd) catch return error.FileNotFound;
 
-    if (st.st_uid != std.posix.getuid()) {
+    if (st.uid != compat.getuid()) {
         return error.InvalidPidFileOwner;
     }
 
-    if ((st.st_mode & 0o022) != 0) {
+    if ((st.mode & 0o022) != 0) {
         return error.InsecurePidFilePermissions;
     }
 }
@@ -57,10 +51,10 @@ pub fn readPidFile(allocator: std.mem.Allocator) !std.posix.pid_t {
 
     try validatePidFile(pid_file, allocator);
 
-    const file = try std.fs.cwd().openFile(pid_file, .{});
-    defer file.close();
+    const file = try compat.openFile(pid_file, .{});
+    defer compat.closeFile(file);
 
-    const content = try file.readToEndAlloc(allocator, 64);
+    const content = try compat.fileReadToEndAlloc(file, allocator, 64);
     defer allocator.free(content);
 
     const trimmed = std.mem.trim(u8, content, &std.ascii.whitespace);
@@ -70,11 +64,11 @@ pub fn readPidFile(allocator: std.mem.Allocator) !std.posix.pid_t {
 pub fn removePidFile(allocator: std.mem.Allocator) void {
     const pid_file = pidFilePath(allocator) catch return;
     defer allocator.free(pid_file);
-    std.fs.cwd().deleteFile(pid_file) catch {};
+    compat.deleteFile(pid_file) catch {};
 }
 
 pub fn processAlive(pid: std.posix.pid_t) bool {
-    std.posix.kill(pid, 0) catch |err| {
+    compat.killRaw(pid, 0) catch |err| {
         return err == error.PermissionDenied;
     };
     return true;
@@ -82,7 +76,7 @@ pub fn processAlive(pid: std.posix.pid_t) bool {
 
 test "pidFilePath includes uid-specific filename" {
     const allocator = std.testing.allocator;
-    const uid = std.posix.getuid();
+    const uid = compat.getuid();
 
     const path = try pidFilePath(allocator);
     defer allocator.free(path);
@@ -93,5 +87,5 @@ test "pidFilePath includes uid-specific filename" {
 }
 
 test "processAlive returns true for current process" {
-    try std.testing.expect(processAlive(std.posix.getpid()));
+    try std.testing.expect(processAlive(compat.getpid()));
 }

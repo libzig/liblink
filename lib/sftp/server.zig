@@ -3,12 +3,8 @@ const Allocator = std.mem.Allocator;
 const protocol = @import("protocol.zig");
 const attributes = @import("attributes.zig");
 const wire = @import("../protocol/wire.zig");
-const c = @cImport({
-    @cInclude("sys/stat.h");
-    @cInclude("sys/statvfs.h");
-    @cInclude("unistd.h");
-    @cInclude("utime.h");
-});
+const c = std.c;
+const compat = @import("../compat.zig");
 
 /// SFTP Server for handling file transfer operations
 ///
@@ -239,10 +235,10 @@ pub const SftpServer = struct {
             };
             defer self.allocator.free(resolved_path);
 
-            var vfs: c.struct_statvfs = undefined;
-            const path_z = try self.allocator.dupeZ(u8, resolved_path);
+            var vfs: compat.Statvfs = undefined;
+            const path_z = try self.allocator.dupeSentinel(u8, resolved_path, 0);
             defer self.allocator.free(path_z);
-            if (c.statvfs(path_z.ptr, &vfs) != 0) {
+            if (compat.statvfs(path_z.ptr, &vfs) != 0) {
                 try self.sendStatus(request_id, .SSH_FX_FAILURE, "statvfs failed", "");
                 return;
             }
@@ -266,7 +262,7 @@ pub const SftpServer = struct {
 
             switch (open_handle.*) {
                 .file => |*f| {
-                    f.file.sync() catch |err| {
+                    compat.fileSync(f.file) catch |err| {
                         const status_code = statusFromError(err);
                         try self.sendStatus(request_id, status_code, statusMessage(status_code), "");
                         return;
@@ -286,7 +282,7 @@ pub const SftpServer = struct {
         try self.sendStatus(request_id, .SSH_FX_OP_UNSUPPORTED, "Unsupported extension", "");
     }
 
-    fn sendStatvfsReply(self: *SftpServer, request_id: u32, vfs: c.struct_statvfs) !void {
+    fn sendStatvfsReply(self: *SftpServer, request_id: u32, vfs: compat.Statvfs) !void {
         const payload_len: u32 = 8 * 11;
         const packet_len: u32 = 1 + 4 + payload_len;
         const total_len: usize = 4 + packet_len;
@@ -649,7 +645,7 @@ pub const SftpServer = struct {
         };
         defer self.allocator.free(resolved_path);
 
-        std.fs.cwd().makeDir(resolved_path) catch |err| {
+        compat.makeDir(resolved_path) catch |err| {
             const status_code = statusFromError(err);
             try self.sendStatus(request_id, status_code, statusMessage(status_code), "");
             return;
@@ -675,7 +671,7 @@ pub const SftpServer = struct {
         };
         defer self.allocator.free(resolved_path);
 
-        std.fs.cwd().deleteDir(resolved_path) catch |err| {
+        compat.deleteDir(resolved_path) catch |err| {
             const status_code = statusFromError(err);
             try self.sendStatus(request_id, status_code, statusMessage(status_code), "");
             return;
@@ -701,7 +697,7 @@ pub const SftpServer = struct {
         };
         defer self.allocator.free(resolved_path);
 
-        std.fs.cwd().deleteFile(resolved_path) catch |err| {
+        compat.deleteFile(resolved_path) catch |err| {
             const status_code = statusFromError(err);
             try self.sendStatus(request_id, status_code, statusMessage(status_code), "");
             return;
@@ -778,7 +774,7 @@ pub const SftpServer = struct {
         };
         defer self.allocator.free(resolved_new);
 
-        std.fs.cwd().rename(resolved_old, resolved_new) catch |err| {
+        compat.rename(resolved_old, resolved_new) catch |err| {
             const status_code = statusFromError(err);
             try self.sendStatus(request_id, status_code, statusMessage(status_code), "");
             return;
@@ -833,7 +829,7 @@ pub const SftpServer = struct {
         };
         defer self.allocator.free(resolved_path);
 
-        const path_z = try self.allocator.dupeZ(u8, resolved_path);
+        const path_z = try self.allocator.dupeSentinel(u8, resolved_path, 0);
         defer self.allocator.free(path_z);
 
         var link_buf: [4096]u8 = undefined;
@@ -887,9 +883,9 @@ pub const SftpServer = struct {
         };
         defer self.allocator.free(resolved_target);
 
-        const link_z = try self.allocator.dupeZ(u8, resolved_link);
+        const link_z = try self.allocator.dupeSentinel(u8, resolved_link, 0);
         defer self.allocator.free(link_z);
-        const target_z = try self.allocator.dupeZ(u8, resolved_target);
+        const target_z = try self.allocator.dupeSentinel(u8, resolved_target, 0);
         defer self.allocator.free(target_z);
 
         if (c.symlink(target_z.ptr, link_z.ptr) != 0) {
@@ -941,22 +937,19 @@ pub const SftpServer = struct {
     // ========================================================================
 
     fn normalizeRootPath(allocator: Allocator, root: []const u8) ![]u8 {
-        const resolved = try std.fs.cwd().realpathAlloc(allocator, root);
-        if (resolved.len <= 1) return resolved;
+        const resolved_z = try compat.realpathAlloc(allocator, root);
+        defer allocator.free(resolved_z);
+        const resolved = resolved_z[0..resolved_z.len];
 
         var end = resolved.len;
         while (end > 1 and resolved[end - 1] == '/') : (end -= 1) {}
-        if (end == resolved.len) return resolved;
-
-        const trimmed = try allocator.dupe(u8, resolved[0..end]);
-        allocator.free(resolved);
-        return trimmed;
+        return allocator.dupe(u8, resolved[0..end]);
     }
 
     const max_path_depth = 256;
 
     fn resolveClientPath(self: *SftpServer, client_path: []const u8) ![]u8 {
-        var parts = std.ArrayListUnmanaged([]const u8){};
+        var parts: std.ArrayList([]const u8) = .empty;
         defer parts.deinit(self.allocator);
 
         var it = std.mem.splitScalar(u8, client_path, '/');
@@ -971,7 +964,7 @@ pub const SftpServer = struct {
             if (parts.items.len > max_path_depth) return error.AccessDenied;
         }
 
-        var out = std.ArrayListUnmanaged(u8){};
+        var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.allocator);
 
         try out.appendSlice(self.allocator, self.remote_root);
@@ -987,11 +980,11 @@ pub const SftpServer = struct {
         }
 
         const candidate = out.items;
-        const canonical = std.fs.cwd().realpathAlloc(self.allocator, candidate) catch |err| blk: {
+        const canonical = compat.realpathAlloc(self.allocator, candidate) catch |err| blk: {
             if (err != error.FileNotFound) return err;
 
             const parent = std.fs.path.dirname(candidate) orelse self.remote_root;
-            const parent_real = try std.fs.cwd().realpathAlloc(self.allocator, parent);
+            const parent_real = try compat.realpathAlloc(self.allocator, parent);
             defer self.allocator.free(parent_real);
 
             const v = try self.toVirtualPath(parent_real);
@@ -999,22 +992,19 @@ pub const SftpServer = struct {
             break :blk null;
         };
 
-        if (canonical) |resolved| {
-            const v = try self.toVirtualPath(resolved);
+        if (canonical) |resolved_z| {
+            defer self.allocator.free(resolved_z);
+            const v = try self.toVirtualPath(resolved_z);
             self.allocator.free(v);
-            // Return the canonical (resolved) path to prevent TOCTOU races
             out.deinit(self.allocator);
-            return resolved;
+            return self.allocator.dupe(u8, resolved_z);
         }
 
         return out.toOwnedSlice(self.allocator);
     }
 
-    /// Like resolveClientPath but validates the parent directory instead of
-    /// following symlinks on the final component.  Used by remove/unlink so
-    /// that deleting a symlink removes the link itself rather than its target.
     fn resolveClientPathNoFollow(self: *SftpServer, client_path: []const u8) ![]u8 {
-        var parts = std.ArrayListUnmanaged([]const u8){};
+        var parts: std.ArrayList([]const u8) = .empty;
         defer parts.deinit(self.allocator);
 
         var it = std.mem.splitScalar(u8, client_path, '/');
@@ -1029,7 +1019,7 @@ pub const SftpServer = struct {
             if (parts.items.len > max_path_depth) return error.AccessDenied;
         }
 
-        var out = std.ArrayListUnmanaged(u8){};
+        var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.allocator);
 
         try out.appendSlice(self.allocator, self.remote_root);
@@ -1044,10 +1034,9 @@ pub const SftpServer = struct {
             try out.append(self.allocator, '/');
         }
 
-        // Validate parent directory is within root
         const candidate = out.items;
         const parent = std.fs.path.dirname(candidate) orelse self.remote_root;
-        const parent_real = try std.fs.cwd().realpathAlloc(self.allocator, parent);
+        const parent_real = try compat.realpathAlloc(self.allocator, parent);
         defer self.allocator.free(parent_real);
 
         const v = try self.toVirtualPath(parent_real);
@@ -1105,32 +1094,30 @@ pub const SftpServer = struct {
     }
 
     fn getFileAttributes(self: *SftpServer, path: []const u8, follow_symlinks: bool) !attributes.FileAttributes {
-        const path_z = try self.allocator.dupeZ(u8, path);
+        const path_z = try self.allocator.dupeSentinel(u8, path, 0);
         defer self.allocator.free(path_z);
 
-        var st: c.struct_stat = undefined;
-        const rc = if (follow_symlinks)
-            c.stat(path_z.ptr, &st)
+        const st = if (follow_symlinks)
+            try compat.statPath(path_z.ptr)
         else
-            c.lstat(path_z.ptr, &st);
-        if (rc != 0) return error.FileNotFound;
+            try compat.lstatPath(path_z.ptr);
 
         var attrs = attributes.FileAttributes.init();
-        _ = attrs.withSize(@intCast(st.st_size));
-        _ = attrs.withUidGid(@intCast(st.st_uid), @intCast(st.st_gid));
-        _ = attrs.withPermissions(@intCast(st.st_mode));
-        _ = attrs.withTimes(@intCast(st.st_atim.tv_sec), @intCast(st.st_mtim.tv_sec));
+        _ = attrs.withSize(@intCast(st.size));
+        _ = attrs.withUidGid(@intCast(st.uid), @intCast(st.gid));
+        _ = attrs.withPermissions(@intCast(st.mode));
+        _ = attrs.withTimes(@intCast(st.atime.sec), @intCast(st.mtime.sec));
         return attrs;
     }
 
     fn applyPathAttributes(self: *SftpServer, path: []const u8, attrs: attributes.FileAttributes) !void {
-        const path_z = try self.allocator.dupeZ(u8, path);
+        const path_z = try self.allocator.dupeSentinel(u8, path, 0);
         defer self.allocator.free(path_z);
 
         if (attrs.flags.size and attrs.size != null) {
-            var file = try std.fs.cwd().openFile(path, .{ .mode = .read_write });
-            defer file.close();
-            try file.setEndPos(attrs.size.?);
+            const file = try compat.openFile(path, .{ .mode = .read_write });
+            defer compat.closeFile(file);
+            try compat.fileSetEndPos(file, attrs.size.?);
         }
 
         if (attrs.flags.permissions and attrs.permissions != null) {
@@ -1141,17 +1128,17 @@ pub const SftpServer = struct {
         }
 
         if (attrs.flags.uidgid and attrs.uid != null and attrs.gid != null) {
-            if (c.chown(path_z.ptr, @intCast(attrs.uid.?), @intCast(attrs.gid.?)) != 0) {
+            if (compat.chown(path_z.ptr, @intCast(attrs.uid.?), @intCast(attrs.gid.?)) != 0) {
                 return error.AccessDenied;
             }
         }
 
         if (attrs.flags.acmodtime and attrs.atime != null and attrs.mtime != null) {
-            var utb = c.struct_utimbuf{
+            const utb = compat.Utimbuf{
                 .actime = @intCast(attrs.atime.?),
                 .modtime = @intCast(attrs.mtime.?),
             };
-            if (c.utime(path_z.ptr, &utb) != 0) {
+            if (compat.utime(path_z.ptr, &utb) != 0) {
                 return error.AccessDenied;
             }
         }
@@ -1161,7 +1148,7 @@ pub const SftpServer = struct {
         switch (handle.*) {
             .file => |*f| {
                 if (attrs.flags.size and attrs.size != null) {
-                    try f.file.setEndPos(attrs.size.?);
+                    try compat.fileSetEndPos(f.file, attrs.size.?);
                 }
 
                 if (attrs.flags.permissions and attrs.permissions != null) {
@@ -1178,9 +1165,9 @@ pub const SftpServer = struct {
                 }
 
                 if (attrs.flags.acmodtime and attrs.atime != null and attrs.mtime != null) {
-                    var times = [_]c.struct_timespec{
-                        .{ .tv_sec = @intCast(attrs.atime.?), .tv_nsec = 0 },
-                        .{ .tv_sec = @intCast(attrs.mtime.?), .tv_nsec = 0 },
+                    const times = [_]c.timespec{
+                        .{ .sec = @intCast(attrs.atime.?), .nsec = 0 },
+                        .{ .sec = @intCast(attrs.mtime.?), .nsec = 0 },
                     };
                     if (c.futimens(f.file.handle, &times) != 0) {
                         return error.AccessDenied;
@@ -1286,39 +1273,38 @@ const OpenHandle = union(enum) {
 };
 
 const FileHandle = struct {
-    file: std.fs.File,
+    file: std.Io.File,
     append_mode: bool,
 
     fn open(path: []const u8, flags: protocol.OpenFlags) !FileHandle {
-        const open_flags: std.fs.File.OpenFlags = .{
+        const open_flags: std.Io.Dir.OpenFileOptions = .{
             .mode = if (flags.read and !flags.write) .read_only else if (flags.write) .read_write else .read_only,
         };
 
         const file = if (flags.creat) blk: {
-            const create_flags: std.fs.File.CreateFlags = .{
+            const create_flags: std.Io.Dir.CreateFileOptions = .{
                 .read = flags.read,
                 .truncate = flags.trunc,
                 .exclusive = flags.excl,
             };
-            break :blk try std.fs.cwd().createFile(path, create_flags);
+            break :blk try compat.createFile(path, create_flags);
         } else blk: {
-            break :blk try std.fs.cwd().openFile(path, open_flags);
+            break :blk try compat.openFile(path, open_flags);
         };
 
         return FileHandle{ .file = file, .append_mode = flags.append };
     }
 
     fn close(self: *FileHandle) void {
-        self.file.close();
+        compat.closeFile(self.file);
     }
 
     fn readAt(self: *FileHandle, allocator: Allocator, offset: u64, len: u32) ![]u8 {
         const buffer = try allocator.alloc(u8, len);
         errdefer allocator.free(buffer);
 
-        const bytes_read = try self.file.preadAll(buffer, offset);
+        const bytes_read = try compat.filePreadAll(self.file, buffer, offset);
 
-        // Return only the bytes actually read
         if (bytes_read < len) {
             if (bytes_read == 0) {
                 allocator.free(buffer);
@@ -1333,31 +1319,31 @@ const FileHandle = struct {
 
     fn writeAt(self: *FileHandle, offset: u64, data: []const u8) !void {
         if (self.append_mode) {
-            const end_pos = try self.file.getEndPos();
-            try self.file.pwriteAll(data, end_pos);
+            const end_pos = try compat.fileGetEndPos(self.file);
+            try compat.filePwriteAll(self.file, data, end_pos);
             return;
         }
 
-        try self.file.pwriteAll(data, offset);
+        try compat.filePwriteAll(self.file, data, offset);
     }
 
     fn getAttributes(self: *FileHandle) !attributes.FileAttributes {
-        const stat = try self.file.stat();
+        const st = try compat.fstatFd(self.file.handle);
         var attrs = attributes.FileAttributes.init();
-        _ = attrs.withSize(@intCast(stat.size));
-        _ = attrs.withPermissions(@intCast(stat.mode));
-        _ = attrs.withTimes(@intCast(@divFloor(stat.atime, 1_000_000_000)), @intCast(@divFloor(stat.mtime, 1_000_000_000)));
+        _ = attrs.withSize(@intCast(st.size));
+        _ = attrs.withPermissions(@intCast(st.mode));
+        _ = attrs.withTimes(@intCast(st.atime.sec), @intCast(st.mtime.sec));
         return attrs;
     }
 };
 
 const DirectoryHandle = struct {
     allocator: Allocator,
-    dir: std.fs.Dir,
-    iterator: ?std.fs.Dir.Iterator,
+    dir: std.Io.Dir,
+    iterator: ?std.Io.Dir.Iterator,
 
     fn open(allocator: Allocator, path: []const u8) !DirectoryHandle {
-        const dir = try std.fs.cwd().openDir(path, .{ .iterate = true });
+        const dir = try compat.openDir(path, .{ .iterate = true });
         return DirectoryHandle{
             .allocator = allocator,
             .dir = dir,
@@ -1366,17 +1352,15 @@ const DirectoryHandle = struct {
     }
 
     fn close(self: *DirectoryHandle) void {
-        self.dir.close();
+        compat.closeDir(self.dir);
     }
 
     fn readEntries(self: *DirectoryHandle, allocator: Allocator) ![]DirEntry {
-        // Initialize iterator if not already done
         if (self.iterator == null) {
             self.iterator = self.dir.iterate();
         }
 
-        // Read up to 64 entries per request (typical batch size)
-        var entries = std.ArrayListUnmanaged(DirEntry){};
+        var entries: std.ArrayList(DirEntry) = .empty;
         errdefer {
             for (entries.items) |entry| {
                 allocator.free(entry.filename);
@@ -1387,7 +1371,7 @@ const DirectoryHandle = struct {
 
         var count: usize = 0;
         while (count < 64) : (count += 1) {
-            const entry = try self.iterator.?.next() orelse {
+            const entry = try self.iterator.?.next(compat.io()) orelse {
                 if (count == 0) return error.EndOfStream;
                 break;
             };
@@ -1395,7 +1379,6 @@ const DirectoryHandle = struct {
             const filename = try allocator.dupe(u8, entry.name);
             errdefer allocator.free(filename);
 
-            // Create longname (ls -l style)
             const kind_char: u8 = switch (entry.kind) {
                 .directory => 'd',
                 .file => '-',
@@ -1405,10 +1388,12 @@ const DirectoryHandle = struct {
             const longname = try std.fmt.allocPrint(allocator, "{c}rw-r--r-- 1 user group 0 Jan  1 00:00 {s}", .{ kind_char, entry.name });
 
             var attrs = attributes.FileAttributes.init();
-            if (self.dir.statFile(entry.name)) |stat| {
+            if (self.dir.statFile(compat.io(), entry.name, .{})) |stat| {
                 _ = attrs.withSize(@intCast(stat.size));
-                _ = attrs.withPermissions(@intCast(stat.mode));
-                _ = attrs.withTimes(@intCast(@divFloor(stat.atime, 1_000_000_000)), @intCast(@divFloor(stat.mtime, 1_000_000_000)));
+                _ = attrs.withPermissions(@intCast(stat.permissions.toMode()));
+                const atime_s: u32 = if (stat.atime) |at| @intCast(at.toSeconds()) else 0;
+                const mtime_s: u32 = @intCast(stat.mtime.toSeconds());
+                _ = attrs.withTimes(atime_s, mtime_s);
             } else |_| {
                 _ = attrs.withSize(0);
                 const fallback_mode: u32 = switch (entry.kind) {
@@ -1431,11 +1416,11 @@ const DirectoryHandle = struct {
     }
 
     fn getAttributes(self: *DirectoryHandle) !attributes.FileAttributes {
-        const stat = try self.dir.stat();
+        const st = try compat.fstatFd(self.dir.handle);
         var attrs = attributes.FileAttributes.init();
-        _ = attrs.withSize(@intCast(stat.size));
-        _ = attrs.withPermissions(@intCast(stat.mode));
-        _ = attrs.withTimes(@intCast(@divFloor(stat.atime, 1_000_000_000)), @intCast(@divFloor(stat.mtime, 1_000_000_000)));
+        _ = attrs.withSize(@intCast(st.size));
+        _ = attrs.withPermissions(@intCast(st.mode));
+        _ = attrs.withTimes(@intCast(st.atime.sec), @intCast(st.mtime.sec));
         return attrs;
     }
 };
@@ -1511,15 +1496,17 @@ test "SftpServer - resolveClientPath blocks traversal" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
+    const root_z = try compat.realpathAlloc(allocator, ".");
+    defer allocator.free(root_z);
+
     var server = SftpServer{
         .allocator = allocator,
         .channel = .{},
-        .remote_root = try std.fs.cwd().realpathAlloc(allocator, "."),
+        .remote_root = root_z,
         .version = 3,
         .next_handle_id = 1,
         .open_handles = std.AutoHashMap(u64, OpenHandle).init(allocator),
     };
-    defer allocator.free(server.remote_root);
     defer server.open_handles.deinit();
 
     const blocked = server.resolveClientPath("../../etc/passwd");
@@ -1530,7 +1517,8 @@ test "SftpServer - toVirtualPath maps root-relative paths" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const root = try std.fs.cwd().realpathAlloc(allocator, ".");
+    const root = try compat.realpathAlloc(allocator, ".");
+    defer allocator.free(root);
     var server = SftpServer{
         .allocator = allocator,
         .channel = .{},
@@ -1539,7 +1527,6 @@ test "SftpServer - toVirtualPath maps root-relative paths" {
         .next_handle_id = 1,
         .open_handles = std.AutoHashMap(u64, OpenHandle).init(allocator),
     };
-    defer allocator.free(server.remote_root);
     defer server.open_handles.deinit();
 
     const child = try std.fmt.allocPrint(allocator, "{s}/tmp", .{server.remote_root});
@@ -1555,19 +1542,19 @@ test "SftpServer - applyPathAttributes updates file size" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const tmp_base = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-{}", .{std.time.nanoTimestamp()});
+    const tmp_base = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-{}", .{compat.nanoTimestamp()});
     defer allocator.free(tmp_base);
-    defer std.fs.cwd().deleteTree(tmp_base) catch {};
+    defer compat.deleteTree(tmp_base) catch {};
 
-    try std.fs.cwd().makePath(tmp_base);
+    try compat.makePath(tmp_base);
 
     const file_path = try std.fmt.allocPrint(allocator, "{s}/file.bin", .{tmp_base});
     defer allocator.free(file_path);
 
     {
-        var file = try std.fs.cwd().createFile(file_path, .{});
-        defer file.close();
-        try file.writeAll("hello");
+        const file = try compat.createFile(file_path, .{});
+        defer compat.closeFile(file);
+        try compat.fileWriteAll(file, "hello");
     }
 
     var server = SftpServer{
@@ -1586,7 +1573,7 @@ test "SftpServer - applyPathAttributes updates file size" {
 
     try server.applyPathAttributes(file_path, attrs);
 
-    const stat = try std.fs.cwd().statFile(file_path);
+    const stat = try compat.statFile(file_path);
     try testing.expectEqual(@as(u64, 2), stat.size);
 }
 
@@ -1594,7 +1581,7 @@ test "SftpServer - resolveClientPath joins against remote root" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const root = try std.fs.cwd().realpathAlloc(allocator, ".");
+    const root = try compat.realpathAlloc(allocator, ".");
     defer allocator.free(root);
 
     var server = SftpServer{
@@ -1621,11 +1608,11 @@ test "SftpServer - open/write/read flow" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const tmp_base = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-flow-{}", .{std.time.nanoTimestamp()});
+    const tmp_base = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-flow-{}", .{compat.nanoTimestamp()});
     defer allocator.free(tmp_base);
-    defer std.fs.cwd().deleteTree(tmp_base) catch {};
+    defer compat.deleteTree(tmp_base) catch {};
 
-    try std.fs.cwd().makePath(tmp_base);
+    try compat.makePath(tmp_base);
     const file_path = try std.fmt.allocPrint(allocator, "{s}/flow.txt", .{tmp_base});
     defer allocator.free(file_path);
 
@@ -1664,11 +1651,11 @@ test "SftpServer - stat and lstat differ on symlink" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const tmp_base = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-link-{}", .{std.time.nanoTimestamp()});
+    const tmp_base = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-link-{}", .{compat.nanoTimestamp()});
     defer allocator.free(tmp_base);
-    defer std.fs.cwd().deleteTree(tmp_base) catch {};
+    defer compat.deleteTree(tmp_base) catch {};
 
-    try std.fs.cwd().makePath(tmp_base);
+    try compat.makePath(tmp_base);
 
     const target = try std.fmt.allocPrint(allocator, "{s}/target_long_name.txt", .{tmp_base});
     defer allocator.free(target);
@@ -1676,14 +1663,14 @@ test "SftpServer - stat and lstat differ on symlink" {
     defer allocator.free(link);
 
     {
-        var file = try std.fs.cwd().createFile(target, .{});
-        defer file.close();
-        try file.writeAll("xyz");
+        const file = try compat.createFile(target, .{});
+        defer compat.closeFile(file);
+        try compat.fileWriteAll(file, "xyz");
     }
 
-    const target_z = try allocator.dupeZ(u8, target);
+    const target_z = try allocator.dupeSentinel(u8, target, 0);
     defer allocator.free(target_z);
-    const link_z = try allocator.dupeZ(u8, link);
+    const link_z = try allocator.dupeSentinel(u8, link, 0);
     defer allocator.free(link_z);
     try testing.expectEqual(@as(c_int, 0), c.symlink(target_z.ptr, link_z.ptr));
 

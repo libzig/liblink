@@ -1,14 +1,7 @@
 const std = @import("std");
 const liblink = @import("liblink");
-const c = @cImport({
-    @cInclude("errno.h");
-    @cInclude("signal.h");
-    @cInclude("unistd.h");
-    @cInclude("string.h");
-    @cInclude("sys/ioctl.h");
-    @cInclude("termios.h");
-    @cInclude("poll.h");
-});
+const c = std.c;
+const compat = liblink.compat;
 
 const VERSION = "0.0.4";
 
@@ -21,23 +14,21 @@ var should_exit = std.atomic.Value(bool).init(false);
 var should_resize = std.atomic.Value(bool).init(false);
 
 /// Signal handler for Ctrl+C
-fn handleSigInt(sig: c_int) callconv(.c) void {
+fn handleSigInt(sig: std.posix.SIG) callconv(.c) void {
     _ = sig;
     should_exit.store(true, .release);
 }
 
-fn handleSigWinch(sig: c_int) callconv(.c) void {
+fn handleSigWinch(sig: std.posix.SIG) callconv(.c) void {
     _ = sig;
     should_resize.store(true, .release);
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
 
-    var args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(allocator);
+    defer allocator.free(args);
 
     if (args.len < 2) {
         try printHelp();
@@ -60,22 +51,22 @@ pub fn main() !void {
         try printHelp();
     } else {
         std.debug.print("Unknown command: {s}\n", .{command});
-        std.debug.print("Run 'sl help' for usage information\n", .{});
+        std.debug.print("Run 'syslink help' for usage information\n", .{});
         std.process.exit(1);
     }
 }
 
 fn printVersion() !void {
-    std.debug.print("sl version {s}\n", .{VERSION});
+    std.debug.print("syslink version {s}\n", .{VERSION});
     std.debug.print("SSH/QUIC implementation with SFTP support\n", .{});
 }
 
 fn printHelp() !void {
     std.debug.print(
-        \\sl - SSH/QUIC flagship CLI tool
+        \\syslink - SSH/QUIC flagship CLI tool
         \\
         \\USAGE:
-        \\    sl <command> [options] [arguments]
+        \\    syslink <command> [options] [arguments]
         \\
         \\COMMANDS:
         \\
@@ -96,7 +87,7 @@ fn printHelp() !void {
         \\SERVER OPTIONS:
         \\    -p, --port <port>           Listen port (default: 2222)
         \\    -h, --host <addr>           Listen address (default: 0.0.0.0)
-        \\    -k, --host-key <file>       Host key file (default: ~/.ssh/sl_host_key)
+        \\    -k, --host-key <file>       Host key file (default: ephemeral)
         \\    -d, --daemon                Run as background daemon
         \\
         \\NOTE: Server validates against system users (like SSH).
@@ -106,19 +97,20 @@ fn printHelp() !void {
         \\    -i, --identity <key>        Use public key authentication
         \\    --strict-host-key           Require host to exist in known hosts
         \\    --accept-new-host-key       Trust on first use (default)
+        \\    --replace-trusted-host      Replace stored host key for this host
         \\    -P, --port <port>           Server port (default: 2222)
         \\
         \\EXAMPLES:
         \\
         \\  Start server:
-        \\    sl server start
-        \\    sl server start -p 2222
-        \\    sudo sl server start --daemon
+        \\    syslink server start
+        \\    syslink server start -p 2222
+        \\    sudo syslink server start --daemon
         \\
         \\  Connect to server:
-        \\    sl shell testuser@192.168.1.100:2222
-        \\    sl exec testuser@server.com "ls -la"
-        \\    sl sftp testuser@example.com
+        \\    syslink shell testuser@192.168.1.100:2222
+        \\    syslink exec testuser@server.com "ls -la"
+        \\    syslink sftp testuser@example.com
         \\
         \\SFTP COMMANDS (in sftp> prompt):
         \\    ls [path]                   List directory
@@ -141,7 +133,7 @@ fn printHelp() !void {
 fn runServerCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 1) {
         std.debug.print("Error: Server subcommand required\n", .{});
-        std.debug.print("Usage: sl server <start|stop|status> [options]\n", .{});
+        std.debug.print("Usage: syslink server <start|stop|status> [options]\n", .{});
         std.process.exit(1);
     }
 
@@ -169,7 +161,7 @@ fn handleSession(server_conn: *liblink.connection.ServerConnection, authenticate
 
 fn serverStart(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (std.os.linux.getuid() == 0) {
-        std.debug.print("Error: sl server must not run as root\n", .{});
+        std.debug.print("Error: syslink server must not run as root\n", .{});
         return error.RunningAsRoot;
     }
 
@@ -229,10 +221,10 @@ fn serverStart(allocator: std.mem.Allocator, args: []const []const u8) !void {
             liblink.server.daemon.removePidFile(allocator);
         } else |_| {}
 
-        const exe_path = try std.fs.selfExePathAlloc(allocator);
+        const exe_path = try compat.selfExePathAlloc(allocator);
         defer allocator.free(exe_path);
 
-        var child_args = std.ArrayListUnmanaged([]const u8){};
+        var child_args: std.ArrayList([]const u8) = .empty;
         defer child_args.deinit(allocator);
 
         try child_args.append(allocator, exe_path);
@@ -252,20 +244,22 @@ fn serverStart(allocator: std.mem.Allocator, args: []const []const u8) !void {
             try child_args.append(allocator, path);
         }
 
-        var child = std.process.Child.init(child_args.items, allocator);
-        child.stdin_behavior = .Ignore;
-        child.stdout_behavior = .Ignore;
-        child.stderr_behavior = .Ignore;
-        try child.spawn();
+        const child = try std.process.spawn(compat.io(), .{
+            .argv = child_args.items,
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        });
 
-        try liblink.server.daemon.writePidFile(allocator, child.id);
-        std.debug.print("✓ Server started in daemon mode (pid {})\n", .{child.id});
-        std.debug.print("Use `sl server status` to check health and `sl server stop` to stop it.\n", .{});
+        const child_pid = child.id orelse return error.SpawnFailed;
+        try liblink.server.daemon.writePidFile(allocator, child_pid);
+        std.debug.print("✓ Server started in daemon mode (pid {})\n", .{child_pid});
+        std.debug.print("Use `syslink server status` to check health and `syslink server stop` to stop it.\n", .{});
         return;
     }
 
     // Generate or load host key
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(compat.milliTimestamp()));
     const random = prng.random();
 
     var host_private_key: [64]u8 = undefined;
@@ -289,7 +283,7 @@ fn serverStart(allocator: std.mem.Allocator, args: []const []const u8) !void {
         std.debug.print("✓ Loaded host key from {s}\n", .{path});
     } else {
         const Ed25519 = std.crypto.sign.Ed25519;
-        const ed_keypair = Ed25519.KeyPair.generate();
+        const ed_keypair = Ed25519.KeyPair.generate(compat.io());
         @memcpy(&host_private_key, &ed_keypair.secret_key.bytes);
         @memcpy(&host_public_key, &ed_keypair.public_key.bytes);
     }
@@ -343,7 +337,7 @@ fn serverStart(allocator: std.mem.Allocator, args: []const []const u8) !void {
     while (true) {
         const server_conn = listener.acceptConnection() catch |err| {
             if (err == error.WouldBlock) {
-                std.Thread.sleep(100 * std.time.ns_per_ms);
+                compat.sleepNs(100 * std.time.ns_per_ms);
                 continue;
             }
             if (err == error.PacketTooSmall) {
@@ -355,23 +349,22 @@ fn serverStart(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
         client_count += 1;
 
-        const pid = std.c.fork();
-        if (pid < 0) {
+        const pid = compat.fork() catch {
             std.debug.print("✗ Fork failed\n\n", .{});
             listener.removeConnection(server_conn);
             continue;
-        }
+        };
 
         if (pid == 0) {
             // Child process — handle this connection, then exit
             handleConnectionChild(allocator, server_conn, client_count);
-            std.c._exit(0);
+            compat.exitNow(0);
         }
 
         // Parent — close the per-connection socket, keep accepting
         // The child owns the connection now; just drop our reference
         if (server_conn.socket) |s| {
-            std.posix.close(s);
+            compat.closeFd(s);
             server_conn.socket = null;
         }
     }
@@ -494,14 +487,14 @@ fn serverStatus(allocator: std.mem.Allocator) !void {
 /// Get terminal window size
 fn getTerminalSize() !struct { rows: u32, cols: u32 } {
     var ws: c.winsize = undefined;
-    if (c.ioctl(std.posix.STDOUT_FILENO, c.TIOCGWINSZ, &ws) == -1) {
-        // Default to 80x24 if ioctl fails
+    const TIOCGWINSZ = 0x5413;
+    if (compat.ioctlRaw(std.posix.STDOUT_FILENO, TIOCGWINSZ, @intFromPtr(&ws)) == -1) {
         return .{ .rows = 24, .cols = 80 };
     }
 
     return .{
-        .rows = if (ws.ws_row > 0) ws.ws_row else 24,
-        .cols = if (ws.ws_col > 0) ws.ws_col else 80,
+        .rows = if (ws.row > 0) ws.row else 24,
+        .cols = if (ws.col > 0) ws.col else 80,
     };
 }
 
@@ -509,31 +502,31 @@ fn getTerminalSize() !struct { rows: u32, cols: u32 } {
 fn enterRawMode(original: *anyopaque) !void {
     const orig = @as(*c.termios, @ptrCast(@alignCast(original)));
 
-    // Save current terminal settings
     if (c.tcgetattr(std.posix.STDIN_FILENO, orig) != 0) {
         return error.TcGetAttrFailed;
     }
 
     var raw: c.termios = orig.*;
 
-    // Input modes - disable break, CR->NL, parity, strip, flow control
-    raw.c_iflag &= ~@as(c_uint, c.BRKINT | c.ICRNL | c.INPCK | c.ISTRIP | c.IXON);
+    raw.iflag.BRKINT = false;
+    raw.iflag.ICRNL = false;
+    raw.iflag.INPCK = false;
+    raw.iflag.ISTRIP = false;
+    raw.iflag.IXON = false;
 
-    // Output modes - disable post processing
-    raw.c_oflag &= ~@as(c_uint, c.OPOST);
+    raw.oflag.OPOST = false;
 
-    // Control modes - set 8 bit chars
-    raw.c_cflag |= @as(c_uint, c.CS8);
+    raw.cflag.CSIZE = .CS8;
 
-    // Local modes - disable echo, canonical, extended input, signals
-    raw.c_lflag &= ~@as(c_uint, c.ECHO | c.ICANON | c.IEXTEN | c.ISIG);
+    raw.lflag.ECHO = false;
+    raw.lflag.ICANON = false;
+    raw.lflag.IEXTEN = false;
+    raw.lflag.ISIG = false;
 
-    // Set read to return immediately
-    raw.c_cc[c.VMIN] = 0;
-    raw.c_cc[c.VTIME] = 0;
+    raw.cc[@intFromEnum(c.V.MIN)] = 0;
+    raw.cc[@intFromEnum(c.V.TIME)] = 0;
 
-    // Apply immediately
-    if (c.tcsetattr(std.posix.STDIN_FILENO, c.TCSAFLUSH, &raw) != 0) {
+    if (c.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, &raw) != 0) {
         return error.TcSetAttrFailed;
     }
 }
@@ -541,7 +534,18 @@ fn enterRawMode(original: *anyopaque) !void {
 /// Restore terminal to original mode
 fn restoreTerminalMode(original: *const anyopaque) void {
     const orig = @as(*const c.termios, @ptrCast(@alignCast(original)));
-    _ = c.tcsetattr(std.posix.STDIN_FILENO, c.TCSAFLUSH, orig);
+    _ = c.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, orig);
+}
+
+fn setFdNonblocking(fd: std.posix.fd_t) !usize {
+    const flags = try compat.fcntl(fd, std.posix.F.GETFL, 0);
+    const nonblock_flag = @as(usize, @intCast(@as(u32, @bitCast(std.posix.O{ .NONBLOCK = true }))));
+    _ = try compat.fcntl(fd, std.posix.F.SETFL, flags | nonblock_flag);
+    return flags;
+}
+
+fn restoreFdFlags(fd: std.posix.fd_t, flags: usize) void {
+    _ = compat.fcntl(fd, std.posix.F.SETFL, flags) catch {};
 }
 
 fn authenticateClient(
@@ -565,8 +569,40 @@ fn connectClientWithHostTrust(
     return liblink.connection.connectClientTrusted(allocator, hostname, port, random, policy);
 }
 
+fn printHostKeyFailureGuidance(
+    allocator: std.mem.Allocator,
+    hostname: []const u8,
+    port: u16,
+    policy: liblink.connection.HostKeyTrustPolicy,
+) void {
+    const host_key = liblink.auth.known_hosts.hostKeyForEndpoint(allocator, hostname, port) catch return;
+    defer allocator.free(host_key);
+
+    const trusted = liblink.auth.known_hosts.loadFingerprintsForHost(allocator, host_key) catch return;
+    defer liblink.auth.known_hosts.freeFingerprints(allocator, trusted);
+
+    std.debug.print("\nHost key entry: {s}\n", .{host_key});
+    if (trusted.len == 0) {
+        std.debug.print("No matching fingerprint is stored in ~/.ssh/known_hosts.\n", .{});
+        if (policy == .accept_new) {
+            std.debug.print("This should be accepted on first use. If it is not, the observed fingerprint above is the key detail.\n", .{});
+        }
+        return;
+    }
+
+    std.debug.print("Stored fingerprints in ~/.ssh/known_hosts:\n", .{});
+    for (trusted) |fingerprint| {
+        std.debug.print("  {s}\n", .{fingerprint});
+    }
+    if (policy == .accept_new) {
+        std.debug.print("`--accept-new-host-key` only trusts unknown hosts. It does not replace an existing fingerprint.\n", .{});
+        std.debug.print("Use `--replace-trusted-host` if this host key rotation is expected.\n", .{});
+    }
+    std.debug.print("Remove or update the `{s}` entry in ~/.ssh/known_hosts if this server key change is expected.\n", .{host_key});
+}
+
 fn forwardSessionEnv(allocator: std.mem.Allocator, session: *liblink.channels.SessionChannel, name: []const u8) !void {
-    const value = std.process.getEnvVarOwned(allocator, name) catch |err| switch (err) {
+    const value = compat.getEnvVarOwned(allocator, name) catch |err| switch (err) {
         error.EnvironmentVariableNotFound => return,
         else => return err,
     };
@@ -582,11 +618,12 @@ fn forwardSessionEnv(allocator: std.mem.Allocator, session: *liblink.channels.Se
 fn runShellCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 1) {
         std.debug.print("Error: Host required\n", .{});
-        std.debug.print("Usage: sl shell [options] [user@]host[:port]\n", .{});
+        std.debug.print("Usage: syslink shell [options] [user@]host[:port]\n", .{});
         std.debug.print("Options:\n", .{});
         std.debug.print("  -i, --identity <key>   Private key for public key authentication\n", .{});
         std.debug.print("  --strict-host-key      Require host in known hosts\n", .{});
         std.debug.print("  --accept-new-host-key  Trust unknown host and persist (default)\n", .{});
+        std.debug.print("  --replace-trusted-host Replace stored host key for this host\n", .{});
         std.process.exit(1);
     }
 
@@ -609,6 +646,8 @@ fn runShellCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
             trust_policy = .strict;
         } else if (std.mem.eql(u8, arg, "--accept-new-host-key")) {
             trust_policy = .accept_new;
+        } else if (std.mem.eql(u8, arg, "--replace-trusted-host")) {
+            trust_policy = .replace_trusted_host;
         } else if (arg[0] != '-') {
             host_arg = arg;
         }
@@ -629,11 +668,14 @@ fn runShellCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
 
     std.debug.print("Connecting to {s}:{d} as {s}...\n", .{ hostname, port, username });
 
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(compat.milliTimestamp()));
     const random = prng.random();
 
     var conn = connectClientWithHostTrust(allocator, hostname, port, random, trust_policy) catch |err| {
         std.debug.print("✗ Connection failed: {}\n", .{err});
+        if (err == error.UntrustedHostKey) {
+            printHostKeyFailureGuidance(allocator, hostname, port, trust_policy);
+        }
         std.debug.print("\nTroubleshooting:\n", .{});
         std.debug.print("  • Check server is running: nc -u -v {s} {d}\n", .{ hostname, port });
         std.debug.print("  • Verify firewall allows UDP port {d}\n", .{port});
@@ -659,7 +701,7 @@ fn runShellCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
     // Get terminal size
     const term_size = try getTerminalSize();
 
-    const term_env = std.process.getEnvVarOwned(allocator, "TERM") catch |err| switch (err) {
+    const term_env = compat.getEnvVarOwned(allocator, "TERM") catch |err| switch (err) {
         error.EnvironmentVariableNotFound => null,
         else => return err,
     };
@@ -723,6 +765,14 @@ fn runShellCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
         }
     }
 
+    const original_stdin_flags = setFdNonblocking(std.posix.STDIN_FILENO) catch |err| blk: {
+        std.debug.print("Warning: Could not set stdin non-blocking: {}\n", .{err});
+        break :blk null;
+    };
+    defer if (original_stdin_flags) |flags| {
+        restoreFdFlags(std.posix.STDIN_FILENO, flags);
+    };
+
     // Set up signal handler for clean exit on Ctrl+C
     var act = std.posix.Sigaction{
         .handler = .{ .handler = handleSigInt },
@@ -753,57 +803,58 @@ fn runShellCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
 }
 
 fn runShellInteractive(allocator: std.mem.Allocator, session: *liblink.channels.SessionChannel) !void {
-    const stdin = std.fs.File{ .handle = std.posix.STDIN_FILENO };
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdin = std.Io.File.stdin();
+    const stdout = std.Io.File.stdout();
 
     var running = true;
     var stdin_buffer: [16384]u8 = undefined;
-    var out_batch = std.ArrayListUnmanaged(u8){};
+    var out_batch: std.ArrayList(u8) = .empty;
     defer out_batch.deinit(allocator);
-    var pending_resize: ?struct { rows: u32, cols: u32 } = null;
+    var resize_dirty = false;
     var last_resize_event_ms: i64 = 0;
-    var last_resize_sent_ms: i64 = 0;
+    var last_resize_sent_ms: i64 = compat.milliTimestamp();
     const resize_debounce_ms: i64 = 80;
     const resize_max_rate_ms: i64 = 120;
+    var last_sent_size = getTerminalSize() catch .{ .rows = 24, .cols = 80 };
 
-    // Optimized I/O loop for low latency
     while (running) {
-        // Check if user pressed Ctrl+C
         if (should_exit.load(.acquire)) {
             break;
         }
 
-        // Poll with minimal timeout to keep latency low.
         session.manager.transport.poll(1) catch {};
 
         if (should_resize.swap(false, .acq_rel)) {
-            const term_size = getTerminalSize() catch .{ .rows = 24, .cols = 80 };
-            pending_resize = .{ .rows = term_size.rows, .cols = term_size.cols };
-            last_resize_event_ms = std.time.milliTimestamp();
+            resize_dirty = true;
+            last_resize_event_ms = compat.milliTimestamp();
         }
 
-        if (pending_resize) |size| {
-            const now = std.time.milliTimestamp();
-            if ((now - last_resize_event_ms) >= resize_debounce_ms or
-                (now - last_resize_sent_ms) >= resize_max_rate_ms)
-            {
-                session.requestWindowChange(size.cols, size.rows, 0, 0) catch {};
-                pending_resize = null;
-                last_resize_sent_ms = now;
+        if (resize_dirty) {
+            const now = compat.milliTimestamp();
+            const settled = (now - last_resize_event_ms) >= resize_debounce_ms;
+            if (settled or (now - last_resize_sent_ms) >= resize_max_rate_ms) {
+                const term_size = getTerminalSize() catch .{ .rows = 24, .cols = 80 };
+                if (term_size.rows != last_sent_size.rows or term_size.cols != last_sent_size.cols) {
+                    session.requestWindowChange(term_size.cols, term_size.rows, 0, 0) catch {};
+                    last_sent_size = term_size;
+                    last_resize_sent_ms = now;
+                }
+
+                if (settled) {
+                    resize_dirty = false;
+                }
             }
         }
 
-        // Check for stdin input (non-blocking)
-        const stdin_len: usize = stdin.read(&stdin_buffer) catch |err| blk: {
+        const stdin_len: usize = compat.fileRead(stdin, &stdin_buffer) catch |err| blk: {
             if (err == error.WouldBlock) break :blk 0;
-            if (err == error.EOF or err == error.EndOfStream) {
+            if (err == error.EndOfStream) {
                 running = false;
                 break :blk 0;
             }
             break :blk 0;
         };
 
-        // Forward stdin to server
         if (stdin_len > 0) {
             session.sendData(stdin_buffer[0..stdin_len]) catch |err| {
                 std.debug.print("\r\nError sending data: {}\r\n", .{err});
@@ -812,7 +863,6 @@ fn runShellInteractive(allocator: std.mem.Allocator, session: *liblink.channels.
             };
         }
 
-        // Drain multiple server frames per loop and batch writes.
         out_batch.clearRetainingCapacity();
         var drained: u16 = 0;
         while (drained < 128) : (drained += 1) {
@@ -837,31 +887,31 @@ fn runShellInteractive(allocator: std.mem.Allocator, session: *liblink.channels.
         }
 
         if (out_batch.items.len > 0) {
-            stdout.writeAll(out_batch.items) catch {};
+            compat.fileWriteAll(stdout, out_batch.items) catch {};
         } else {
-            // Idle backoff to avoid hot spinning when there is no traffic.
-            std.Thread.sleep(500 * std.time.ns_per_us);
+            compat.sleepNs(500 * std.time.ns_per_us);
         }
     }
 
-    stdout.writeAll("\r\nConnection closed\r\n") catch {};
+    compat.fileWriteAll(stdout, "\r\nConnection closed\r\n") catch {};
 }
 
 fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 2) {
         std.debug.print("Error: Host and command required\n", .{});
-        std.debug.print("Usage: sl exec [options] [user@]host[:port] <command>\n", .{});
+        std.debug.print("Usage: syslink exec [options] [user@]host[:port] <command>\n", .{});
         std.debug.print("Options:\n", .{});
         std.debug.print("  -i, --identity <key>   Private key for public key authentication\n", .{});
         std.debug.print("  --strict-host-key      Require host in known hosts\n", .{});
         std.debug.print("  --accept-new-host-key  Trust unknown host and persist (default)\n", .{});
-        std.debug.print("Example: sl exec user@host \"ls -la\"\n", .{});
+        std.debug.print("  --replace-trusted-host Replace stored host key for this host\n", .{});
+        std.debug.print("Example: syslink exec user@host \"ls -la\"\n", .{});
         std.process.exit(1);
     }
 
     var identity_path: ?[]const u8 = null;
     var trust_policy: liblink.connection.HostKeyTrustPolicy = .accept_new;
-    var positionals = std.ArrayListUnmanaged([]const u8){};
+    var positionals: std.ArrayList([]const u8) = .empty;
     defer positionals.deinit(allocator);
 
     var i: usize = 0;
@@ -878,6 +928,8 @@ fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
             trust_policy = .strict;
         } else if (std.mem.eql(u8, arg, "--accept-new-host-key")) {
             trust_policy = .accept_new;
+        } else if (std.mem.eql(u8, arg, "--replace-trusted-host")) {
+            trust_policy = .replace_trusted_host;
         } else {
             try positionals.append(allocator, arg);
         }
@@ -889,7 +941,7 @@ fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
     }
 
     const host_arg = positionals.items[0];
-    var command_buf = std.ArrayListUnmanaged(u8){};
+    var command_buf: std.ArrayList(u8) = .empty;
     defer command_buf.deinit(allocator);
     for (positionals.items[1..], 0..) |part, idx| {
         if (idx > 0) try command_buf.append(allocator, ' ');
@@ -905,11 +957,14 @@ fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
     const hostname = endpoint.host;
     const port = endpoint.port;
 
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(compat.milliTimestamp()));
     const random = prng.random();
 
     var conn = connectClientWithHostTrust(allocator, hostname, port, random, trust_policy) catch |err| {
         std.debug.print("✗ Connection failed: {}\n", .{err});
+        if (err == error.UntrustedHostKey) {
+            printHostKeyFailureGuidance(allocator, hostname, port, trust_policy);
+        }
         std.process.exit(1);
     };
     defer conn.deinit();
@@ -930,8 +985,8 @@ fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
     };
     defer session.close() catch {};
 
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
-    const stderr = std.fs.File{ .handle = std.posix.STDERR_FILENO };
+    const stdout = std.Io.File.stdout();
+    const stderr = std.Io.File.stderr();
 
     var result = liblink.channels.collectExecResult(allocator, &session, 5000) catch |err| {
         std.debug.print("✗ Failed to read exec output: {}\n", .{err});
@@ -939,8 +994,8 @@ fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
     };
     defer result.deinit();
 
-    if (result.stdout.len > 0) try stdout.writeAll(result.stdout);
-    if (result.stderr.len > 0) try stderr.writeAll(result.stderr);
+    if (result.stdout.len > 0) try compat.fileWriteAll(stdout, result.stdout);
+    if (result.stderr.len > 0) try compat.fileWriteAll(stderr, result.stderr);
 
     if (result.exit_status) |code| {
         if (code != 0) {
@@ -952,11 +1007,12 @@ fn runExecCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
 fn runSftpCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 1) {
         std.debug.print("Error: Host required\n", .{});
-        std.debug.print("Usage: sl sftp [options] [user@]host[:port]\n", .{});
+        std.debug.print("Usage: syslink sftp [options] [user@]host[:port]\n", .{});
         std.debug.print("Options:\n", .{});
         std.debug.print("  -i, --identity <key>   Private key for public key authentication\n", .{});
         std.debug.print("  --strict-host-key      Require host in known hosts\n", .{});
         std.debug.print("  --accept-new-host-key  Trust unknown host and persist (default)\n", .{});
+        std.debug.print("  --replace-trusted-host Replace stored host key for this host\n", .{});
         std.process.exit(1);
     }
 
@@ -978,6 +1034,8 @@ fn runSftpCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
             trust_policy = .strict;
         } else if (std.mem.eql(u8, arg, "--accept-new-host-key")) {
             trust_policy = .accept_new;
+        } else if (std.mem.eql(u8, arg, "--replace-trusted-host")) {
+            trust_policy = .replace_trusted_host;
         } else if (arg[0] != '-') {
             host_arg = arg;
         }
@@ -998,11 +1056,14 @@ fn runSftpCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
 
     std.debug.print("Connecting to {s}:{d} for SFTP...\n", .{ hostname, port });
 
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(compat.milliTimestamp()));
     const random = prng.random();
 
     var conn = connectClientWithHostTrust(allocator, hostname, port, random, trust_policy) catch |err| {
         std.debug.print("✗ Connection failed: {}\n", .{err});
+        if (err == error.UntrustedHostKey) {
+            printHostKeyFailureGuidance(allocator, hostname, port, trust_policy);
+        }
         std.process.exit(1);
     };
     defer conn.deinit();
@@ -1039,21 +1100,21 @@ fn runSftpCommand(allocator: std.mem.Allocator, args: []const []const u8) !void 
 }
 
 fn runSftpInteractive(allocator: std.mem.Allocator, client: *liblink.sftp.SftpClient) !void {
-    const stdin = std.fs.File{ .handle = std.posix.STDIN_FILENO };
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdin = std.Io.File.stdin();
+    const stdout = std.Io.File.stdout();
 
-    const current_dir = "/"; // Simplified for demo
+    const current_dir = "/";
 
     while (true) {
-        try stdout.writeAll("sftp> ");
+        try compat.fileWriteAll(stdout, "sftp> ");
 
         var line_buffer: [1024]u8 = undefined;
         var line_len: usize = 0;
         var byte_buffer: [1]u8 = undefined;
 
         while (true) {
-            const n = stdin.read(&byte_buffer) catch |err| {
-                if (err == error.EOF or err == error.EndOfStream) return;
+            const n = compat.fileRead(stdin, &byte_buffer) catch |err| {
+                if (err == error.EndOfStream) return;
                 return err;
             };
             if (n == 0) return;
@@ -1074,41 +1135,41 @@ fn runSftpInteractive(allocator: std.mem.Allocator, client: *liblink.sftp.SftpCl
         if (std.mem.eql(u8, command, "exit") or std.mem.eql(u8, command, "quit")) {
             break;
         } else if (std.mem.eql(u8, command, "pwd")) {
-            try stdout.writeAll(current_dir);
-            try stdout.writeAll("\n");
+            try compat.fileWriteAll(stdout, current_dir);
+            try compat.fileWriteAll(stdout, "\n");
         } else if (std.mem.eql(u8, command, "ls")) {
             const path = iter.next() orelse current_dir;
             try sftpListDirectory(allocator, client, path);
         } else if (std.mem.eql(u8, command, "cd")) {
-            try stdout.writeAll("Note: cd not implemented in this demo, use absolute paths\n");
+            try compat.fileWriteAll(stdout, "Note: cd not implemented in this demo, use absolute paths\n");
         } else if (std.mem.eql(u8, command, "get")) {
             const remote_path = iter.next() orelse {
-                try stdout.writeAll("Error: remote path required\n");
+                try compat.fileWriteAll(stdout, "Error: remote path required\n");
                 continue;
             };
             const local_path = iter.next() orelse remote_path;
             try sftpDownloadFile(allocator, client, remote_path, local_path);
         } else if (std.mem.eql(u8, command, "put")) {
             const local_path = iter.next() orelse {
-                try stdout.writeAll("Error: local path required\n");
+                try compat.fileWriteAll(stdout, "Error: local path required\n");
                 continue;
             };
             const remote_path = iter.next() orelse local_path;
             try sftpUploadFile(allocator, client, local_path, remote_path);
         } else if (std.mem.eql(u8, command, "mkdir")) {
             const path = iter.next() orelse {
-                try stdout.writeAll("Error: path required\n");
+                try compat.fileWriteAll(stdout, "Error: path required\n");
                 continue;
             };
             try sftpMkdir(client, path);
         } else if (std.mem.eql(u8, command, "rm")) {
             const path = iter.next() orelse {
-                try stdout.writeAll("Error: path required\n");
+                try compat.fileWriteAll(stdout, "Error: path required\n");
                 continue;
             };
             try sftpRemove(client, path);
         } else if (std.mem.eql(u8, command, "help")) {
-            try stdout.writeAll(
+            try compat.fileWriteAll(stdout,
                 \\Available commands:
                 \\  ls [path]              List directory (use absolute paths)
                 \\  pwd                    Print working directory
@@ -1121,22 +1182,22 @@ fn runSftpInteractive(allocator: std.mem.Allocator, client: *liblink.sftp.SftpCl
                 \\
             );
         } else {
-            try stdout.writeAll("Unknown command: ");
-            try stdout.writeAll(command);
-            try stdout.writeAll(". Type 'help' for available commands.\n");
+            try compat.fileWriteAll(stdout, "Unknown command: ");
+            try compat.fileWriteAll(stdout, command);
+            try compat.fileWriteAll(stdout, ". Type 'help' for available commands.\n");
         }
     }
 
-    try stdout.writeAll("Goodbye.\n");
+    try compat.fileWriteAll(stdout, "Goodbye.\n");
 }
 
 fn sftpListDirectory(allocator: std.mem.Allocator, client: *liblink.sftp.SftpClient, path: []const u8) !void {
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdout = std.Io.File.stdout();
 
     const entries = liblink.sftp.workflow.listDirectory(client, path) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "Error listing directory: {}\n", .{err});
-        try stdout.writeAll(msg);
+        try compat.fileWriteAll(stdout, msg);
         return;
     };
     defer {
@@ -1147,68 +1208,68 @@ fn sftpListDirectory(allocator: std.mem.Allocator, client: *liblink.sftp.SftpCli
     }
 
     for (entries) |entry| {
-        try stdout.writeAll(entry.filename);
-        try stdout.writeAll("\n");
+        try compat.fileWriteAll(stdout, entry.filename);
+        try compat.fileWriteAll(stdout, "\n");
     }
 }
 
 fn sftpDownloadFile(allocator: std.mem.Allocator, client: *liblink.sftp.SftpClient, remote_path: []const u8, local_path: []const u8) !void {
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdout = std.Io.File.stdout();
 
     const total_bytes = liblink.sftp.workflow.downloadFileToLocal(allocator, client, remote_path, local_path) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "Error downloading file: {}\n", .{err});
-        try stdout.writeAll(msg);
+        try compat.fileWriteAll(stdout, msg);
         return;
     };
 
     var buf: [512]u8 = undefined;
     const msg = try std.fmt.bufPrint(&buf, "Downloaded {} bytes to {s}\n", .{ total_bytes, local_path });
-    try stdout.writeAll(msg);
+    try compat.fileWriteAll(stdout, msg);
 }
 
 fn sftpUploadFile(allocator: std.mem.Allocator, client: *liblink.sftp.SftpClient, local_path: []const u8, remote_path: []const u8) !void {
     _ = allocator;
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdout = std.Io.File.stdout();
 
     const total_bytes = liblink.sftp.workflow.uploadFileFromLocal(client, local_path, remote_path) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "Error uploading file: {}\n", .{err});
-        try stdout.writeAll(msg);
+        try compat.fileWriteAll(stdout, msg);
         return;
     };
 
     var buf: [512]u8 = undefined;
     const msg = try std.fmt.bufPrint(&buf, "Uploaded {} bytes to {s}\n", .{ total_bytes, remote_path });
-    try stdout.writeAll(msg);
+    try compat.fileWriteAll(stdout, msg);
 }
 
 fn sftpMkdir(client: *liblink.sftp.SftpClient, path: []const u8) !void {
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdout = std.Io.File.stdout();
 
     liblink.sftp.workflow.makeDirectory(client, path) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "Error creating directory: {}\n", .{err});
-        try stdout.writeAll(msg);
+        try compat.fileWriteAll(stdout, msg);
         return;
     };
-    try stdout.writeAll("Directory created: ");
-    try stdout.writeAll(path);
-    try stdout.writeAll("\n");
+    try compat.fileWriteAll(stdout, "Directory created: ");
+    try compat.fileWriteAll(stdout, path);
+    try compat.fileWriteAll(stdout, "\n");
 }
 
 fn sftpRemove(client: *liblink.sftp.SftpClient, path: []const u8) !void {
-    const stdout = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
+    const stdout = std.Io.File.stdout();
 
     liblink.sftp.workflow.removeFile(client, path) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "Error removing file: {}\n", .{err});
-        try stdout.writeAll(msg);
+        try compat.fileWriteAll(stdout, msg);
         return;
     };
-    try stdout.writeAll("Removed: ");
-    try stdout.writeAll(path);
-    try stdout.writeAll("\n");
+    try compat.fileWriteAll(stdout, "Removed: ");
+    try compat.fileWriteAll(stdout, path);
+    try compat.fileWriteAll(stdout, "\n");
 }
 
 /// Encode Ed25519 public key as SSH host key blob

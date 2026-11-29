@@ -59,7 +59,7 @@ pub const ClientEphemeralKey = struct {
         // Private key is not available when decoding client data
         return ClientEphemeralKey{
             .public_key = public_key,
-            .private_key = [_]u8{0} ** 32,
+            .private_key = @splat(0),
         };
     }
 };
@@ -311,9 +311,9 @@ test "calculateExchangeHash - basic functionality" {
     const init_content = "init_payload";
     const reply_content = "reply_payload_without_kex";
     const host_key = "host_key_data";
-    const client_pub: [32]u8 = [_]u8{3} ** 32;
-    const server_pub: [32]u8 = [_]u8{1} ** 32;
-    const shared_secret: [32]u8 = [_]u8{2} ** 32;
+    const client_pub: [32]u8 = @splat(3);
+    const server_pub: [32]u8 = @splat(1);
+    const shared_secret: [32]u8 = @splat(2);
 
     const hash = try calculateExchangeHash(
         allocator,
@@ -347,9 +347,9 @@ test "calculateExchangeHash - deterministic" {
     const init_content = "test_init";
     const reply_content = "test_reply";
     const host_key = "test_host_key";
-    const client_pub: [32]u8 = [_]u8{0x11} ** 32;
-    const server_pub: [32]u8 = [_]u8{0x42} ** 32;
-    const shared_secret: [32]u8 = [_]u8{0x99} ** 32;
+    const client_pub: [32]u8 = @splat(0x11);
+    const server_pub: [32]u8 = @splat(0x42);
+    const shared_secret: [32]u8 = @splat(0x99);
 
     // Calculate hash twice
     const hash1 = try calculateExchangeHash(

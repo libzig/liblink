@@ -403,7 +403,7 @@ pub const ChannelManager = struct {
 
     fn getPendingBuffer(self: *Self, stream_id: u64) !*std.ArrayListUnmanaged(u8) {
         if (!self.recv_pending.contains(stream_id)) {
-            try self.recv_pending.put(stream_id, .{});
+            try self.recv_pending.put(stream_id, .empty);
         }
         return self.recv_pending.getPtr(stream_id).?;
     }

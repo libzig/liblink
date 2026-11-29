@@ -1,9 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
-const c = @cImport({
-    @cInclude("termios.h");
-    @cInclude("unistd.h");
-});
+const c = std.c;
+const compat = @import("../compat.zig");
 
 /// Terminal mode opcodes from RFC 4254 Section 8
 pub const TTY_OP_END = 0;
@@ -73,22 +71,15 @@ pub const PARODD = 93;
 pub const TTY_OP_ISPEED = 128;
 pub const TTY_OP_OSPEED = 129;
 
-/// Encode current terminal modes for SSH PTY request
-///
-/// Returns encoded byte stream according to RFC 4254 Section 8
 pub fn encodeTerminalModes(allocator: std.mem.Allocator) ![]u8 {
-    // Get current terminal settings
     var termios_p: c.termios = undefined;
     if (c.tcgetattr(posix.STDIN_FILENO, &termios_p) != 0) {
-        // If we can't get terminal settings, return minimal modes
         return try encodeMinimalModes(allocator);
     }
 
-    // Allocate buffer for encoded modes (max ~300 bytes)
     var buffer: [512]u8 = undefined;
     var offset: usize = 0;
 
-    // Helper to encode a mode
     const encodeByte = struct {
         fn call(buf: []u8, idx: *usize, opcode: u8, value: u32) !void {
             buf[idx.*] = opcode;
@@ -104,56 +95,49 @@ pub fn encodeTerminalModes(allocator: std.mem.Allocator) ![]u8 {
         }
     }.call;
 
-    // Encode control characters
-    if (termios_p.c_cc[c.VINTR] != 0) try encodeByte(&buffer, &offset, VINTR, termios_p.c_cc[c.VINTR]);
-    if (termios_p.c_cc[c.VQUIT] != 0) try encodeByte(&buffer, &offset, VQUIT, termios_p.c_cc[c.VQUIT]);
-    if (termios_p.c_cc[c.VERASE] != 0) try encodeByte(&buffer, &offset, VERASE, termios_p.c_cc[c.VERASE]);
-    if (termios_p.c_cc[c.VKILL] != 0) try encodeByte(&buffer, &offset, VKILL, termios_p.c_cc[c.VKILL]);
-    if (termios_p.c_cc[c.VEOF] != 0) try encodeByte(&buffer, &offset, VEOF, termios_p.c_cc[c.VEOF]);
-    if (termios_p.c_cc[c.VEOL] != 0) try encodeByte(&buffer, &offset, VEOL, termios_p.c_cc[c.VEOL]);
-    if (termios_p.c_cc[c.VSUSP] != 0) try encodeByte(&buffer, &offset, VSUSP, termios_p.c_cc[c.VSUSP]);
+    if (termios_p.cc[@intFromEnum(c.V.INTR)] != 0) try encodeByte(&buffer, &offset, VINTR, termios_p.cc[@intFromEnum(c.V.INTR)]);
+    if (termios_p.cc[@intFromEnum(c.V.QUIT)] != 0) try encodeByte(&buffer, &offset, VQUIT, termios_p.cc[@intFromEnum(c.V.QUIT)]);
+    if (termios_p.cc[@intFromEnum(c.V.ERASE)] != 0) try encodeByte(&buffer, &offset, VERASE, termios_p.cc[@intFromEnum(c.V.ERASE)]);
+    if (termios_p.cc[@intFromEnum(c.V.KILL)] != 0) try encodeByte(&buffer, &offset, VKILL, termios_p.cc[@intFromEnum(c.V.KILL)]);
+    if (termios_p.cc[@intFromEnum(c.V.EOF)] != 0) try encodeByte(&buffer, &offset, VEOF, termios_p.cc[@intFromEnum(c.V.EOF)]);
+    if (termios_p.cc[@intFromEnum(c.V.EOL)] != 0) try encodeByte(&buffer, &offset, VEOL, termios_p.cc[@intFromEnum(c.V.EOL)]);
+    if (termios_p.cc[@intFromEnum(c.V.SUSP)] != 0) try encodeByte(&buffer, &offset, VSUSP, termios_p.cc[@intFromEnum(c.V.SUSP)]);
 
-    // Encode input modes
-    try encodeByte(&buffer, &offset, IGNPAR, if (termios_p.c_iflag & c.IGNPAR != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, PARMRK, if (termios_p.c_iflag & c.PARMRK != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, INPCK, if (termios_p.c_iflag & c.INPCK != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ISTRIP, if (termios_p.c_iflag & c.ISTRIP != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, INLCR, if (termios_p.c_iflag & c.INLCR != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, IGNCR, if (termios_p.c_iflag & c.IGNCR != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ICRNL, if (termios_p.c_iflag & c.ICRNL != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, IXON, if (termios_p.c_iflag & c.IXON != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, IXANY, if (termios_p.c_iflag & c.IXANY != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, IXOFF, if (termios_p.c_iflag & c.IXOFF != 0) 1 else 0);
+    try encodeByte(&buffer, &offset, IGNPAR, @intFromBool(termios_p.iflag.IGNPAR));
+    try encodeByte(&buffer, &offset, PARMRK, @intFromBool(termios_p.iflag.PARMRK));
+    try encodeByte(&buffer, &offset, INPCK, @intFromBool(termios_p.iflag.INPCK));
+    try encodeByte(&buffer, &offset, ISTRIP, @intFromBool(termios_p.iflag.ISTRIP));
+    try encodeByte(&buffer, &offset, INLCR, @intFromBool(termios_p.iflag.INLCR));
+    try encodeByte(&buffer, &offset, IGNCR, @intFromBool(termios_p.iflag.IGNCR));
+    try encodeByte(&buffer, &offset, ICRNL, @intFromBool(termios_p.iflag.ICRNL));
+    try encodeByte(&buffer, &offset, IXON, @intFromBool(termios_p.iflag.IXON));
+    try encodeByte(&buffer, &offset, IXANY, @intFromBool(termios_p.iflag.IXANY));
+    try encodeByte(&buffer, &offset, IXOFF, @intFromBool(termios_p.iflag.IXOFF));
 
-    // Encode local modes
-    try encodeByte(&buffer, &offset, ISIG, if (termios_p.c_lflag & c.ISIG != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ICANON, if (termios_p.c_lflag & c.ICANON != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ECHO, if (termios_p.c_lflag & c.ECHO != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ECHOE, if (termios_p.c_lflag & c.ECHOE != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ECHOK, if (termios_p.c_lflag & c.ECHOK != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ECHONL, if (termios_p.c_lflag & c.ECHONL != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, NOFLSH, if (termios_p.c_lflag & c.NOFLSH != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, TOSTOP, if (termios_p.c_lflag & c.TOSTOP != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, IEXTEN, if (termios_p.c_lflag & c.IEXTEN != 0) 1 else 0);
+    try encodeByte(&buffer, &offset, ISIG, @intFromBool(termios_p.lflag.ISIG));
+    try encodeByte(&buffer, &offset, ICANON, @intFromBool(termios_p.lflag.ICANON));
+    try encodeByte(&buffer, &offset, ECHO, @intFromBool(termios_p.lflag.ECHO));
+    try encodeByte(&buffer, &offset, ECHOE, @intFromBool(termios_p.lflag.ECHOE));
+    try encodeByte(&buffer, &offset, ECHOK, @intFromBool(termios_p.lflag.ECHOK));
+    try encodeByte(&buffer, &offset, ECHONL, @intFromBool(termios_p.lflag.ECHONL));
+    try encodeByte(&buffer, &offset, NOFLSH, @intFromBool(termios_p.lflag.NOFLSH));
+    try encodeByte(&buffer, &offset, TOSTOP, @intFromBool(termios_p.lflag.TOSTOP));
+    try encodeByte(&buffer, &offset, IEXTEN, @intFromBool(termios_p.lflag.IEXTEN));
 
-    // Encode output modes
-    try encodeByte(&buffer, &offset, OPOST, if (termios_p.c_oflag & c.OPOST != 0) 1 else 0);
-    try encodeByte(&buffer, &offset, ONLCR, if (termios_p.c_oflag & c.ONLCR != 0) 1 else 0);
+    try encodeByte(&buffer, &offset, OPOST, @intFromBool(termios_p.oflag.OPOST));
+    try encodeByte(&buffer, &offset, ONLCR, @intFromBool(termios_p.oflag.ONLCR));
 
-    // Encode baud rates
-    const ispeed = c.cfgetispeed(&termios_p);
-    const ospeed = c.cfgetospeed(&termios_p);
+    const ispeed = compat.cfgetispeed(&termios_p);
+    const ospeed = compat.cfgetospeed(&termios_p);
     try encodeByte(&buffer, &offset, TTY_OP_ISPEED, speedToBaud(ispeed));
     try encodeByte(&buffer, &offset, TTY_OP_OSPEED, speedToBaud(ospeed));
 
-    // Terminate with TTY_OP_END
     buffer[offset] = TTY_OP_END;
     offset += 1;
 
     return try allocator.dupe(u8, buffer[0..offset]);
 }
 
-/// Encode minimal terminal modes for when we can't get real terminal settings
 fn encodeMinimalModes(allocator: std.mem.Allocator) ![]u8 {
     var buffer: [256]u8 = undefined;
     var offset: usize = 0;
@@ -173,20 +157,18 @@ fn encodeMinimalModes(allocator: std.mem.Allocator) ![]u8 {
         }
     }.call;
 
-    // Set reasonable defaults
-    try encodeByte(&buffer, &offset, VINTR, 3); // Ctrl+C
-    try encodeByte(&buffer, &offset, VQUIT, 28); // Ctrl+\
-    try encodeByte(&buffer, &offset, VERASE, 127); // Backspace
-    try encodeByte(&buffer, &offset, VEOF, 4); // Ctrl+D
-    try encodeByte(&buffer, &offset, ISIG, 1); // Enable signals
-    try encodeByte(&buffer, &offset, ICANON, 1); // Canonical mode
-    try encodeByte(&buffer, &offset, ECHO, 1); // Echo input
-    try encodeByte(&buffer, &offset, ECHOE, 1); // Visual erase
-    try encodeByte(&buffer, &offset, ECHOK, 1); // Echo kill
-    try encodeByte(&buffer, &offset, OPOST, 1); // Output processing
-    try encodeByte(&buffer, &offset, ONLCR, 1); // NL to CR+NL
+    try encodeByte(&buffer, &offset, VINTR, 3);
+    try encodeByte(&buffer, &offset, VQUIT, 28);
+    try encodeByte(&buffer, &offset, VERASE, 127);
+    try encodeByte(&buffer, &offset, VEOF, 4);
+    try encodeByte(&buffer, &offset, ISIG, 1);
+    try encodeByte(&buffer, &offset, ICANON, 1);
+    try encodeByte(&buffer, &offset, ECHO, 1);
+    try encodeByte(&buffer, &offset, ECHOE, 1);
+    try encodeByte(&buffer, &offset, ECHOK, 1);
+    try encodeByte(&buffer, &offset, OPOST, 1);
+    try encodeByte(&buffer, &offset, ONLCR, 1);
 
-    // Terminate
     buffer[offset] = TTY_OP_END;
     offset += 1;
 
@@ -210,7 +192,7 @@ pub fn applyTerminalModes(fd: posix.fd_t, encoded: []const u8) !void {
 
     try applyEncodedTerminalModesToTermios(&termios_p, encoded);
 
-    if (c.tcsetattr(fd, c.TCSANOW, &termios_p) != 0) {
+    if (c.tcsetattr(fd, .NOW, &termios_p) != 0) {
         return error.TcSetAttrFailed;
     }
 }
@@ -232,189 +214,160 @@ pub fn applyEncodedTerminalModesToTermios(termios_p: *c.termios, encoded: []cons
 }
 
 pub fn speedToBaud(speed: c.speed_t) u32 {
-    if (@hasDecl(c, "B0") and speed == c.B0) return 0;
-    if (@hasDecl(c, "B50") and speed == c.B50) return 50;
-    if (@hasDecl(c, "B75") and speed == c.B75) return 75;
-    if (@hasDecl(c, "B110") and speed == c.B110) return 110;
-    if (@hasDecl(c, "B134") and speed == c.B134) return 134;
-    if (@hasDecl(c, "B150") and speed == c.B150) return 150;
-    if (@hasDecl(c, "B200") and speed == c.B200) return 200;
-    if (@hasDecl(c, "B300") and speed == c.B300) return 300;
-    if (@hasDecl(c, "B600") and speed == c.B600) return 600;
-    if (@hasDecl(c, "B1200") and speed == c.B1200) return 1200;
-    if (@hasDecl(c, "B1800") and speed == c.B1800) return 1800;
-    if (@hasDecl(c, "B2400") and speed == c.B2400) return 2400;
-    if (@hasDecl(c, "B4800") and speed == c.B4800) return 4800;
-    if (@hasDecl(c, "B9600") and speed == c.B9600) return 9600;
-    if (@hasDecl(c, "B19200") and speed == c.B19200) return 19200;
-    if (@hasDecl(c, "B38400") and speed == c.B38400) return 38400;
-    if (@hasDecl(c, "B57600") and speed == c.B57600) return 57600;
-    if (@hasDecl(c, "B115200") and speed == c.B115200) return 115200;
-    if (@hasDecl(c, "B230400") and speed == c.B230400) return 230400;
-    if (@hasDecl(c, "B460800") and speed == c.B460800) return 460800;
-    if (@hasDecl(c, "B500000") and speed == c.B500000) return 500000;
-    if (@hasDecl(c, "B576000") and speed == c.B576000) return 576000;
-    if (@hasDecl(c, "B921600") and speed == c.B921600) return 921600;
-    if (@hasDecl(c, "B1000000") and speed == c.B1000000) return 1000000;
-    if (@hasDecl(c, "B1152000") and speed == c.B1152000) return 1152000;
-    if (@hasDecl(c, "B1500000") and speed == c.B1500000) return 1500000;
-    if (@hasDecl(c, "B2000000") and speed == c.B2000000) return 2000000;
-    if (@hasDecl(c, "B2500000") and speed == c.B2500000) return 2500000;
-    if (@hasDecl(c, "B3000000") and speed == c.B3000000) return 3000000;
-    if (@hasDecl(c, "B3500000") and speed == c.B3500000) return 3500000;
-    if (@hasDecl(c, "B4000000") and speed == c.B4000000) return 4000000;
-    return 0;
+    return switch (speed) {
+        .B0 => 0,
+        .B50 => 50,
+        .B75 => 75,
+        .B110 => 110,
+        .B134 => 134,
+        .B150 => 150,
+        .B200 => 200,
+        .B300 => 300,
+        .B600 => 600,
+        .B1200 => 1200,
+        .B1800 => 1800,
+        .B2400 => 2400,
+        .B4800 => 4800,
+        .B9600 => 9600,
+        .B19200 => 19200,
+        .B38400 => 38400,
+        .B57600 => 57600,
+        .B115200 => 115200,
+        .B230400 => 230400,
+        .B460800 => 460800,
+        .B500000 => 500000,
+        .B576000 => 576000,
+        .B921600 => 921600,
+        .B1000000 => 1000000,
+        .B1152000 => 1152000,
+        .B1500000 => 1500000,
+        .B2000000 => 2000000,
+        .B2500000 => 2500000,
+        .B3000000 => 3000000,
+        .B3500000 => 3500000,
+        .B4000000 => 4000000,
+    };
 }
 
 pub fn baudToSpeed(baud: u32) ?c.speed_t {
     return switch (baud) {
-        0 => if (@hasDecl(c, "B0")) c.B0 else null,
-        50 => if (@hasDecl(c, "B50")) c.B50 else null,
-        75 => if (@hasDecl(c, "B75")) c.B75 else null,
-        110 => if (@hasDecl(c, "B110")) c.B110 else null,
-        134 => if (@hasDecl(c, "B134")) c.B134 else null,
-        150 => if (@hasDecl(c, "B150")) c.B150 else null,
-        200 => if (@hasDecl(c, "B200")) c.B200 else null,
-        300 => if (@hasDecl(c, "B300")) c.B300 else null,
-        600 => if (@hasDecl(c, "B600")) c.B600 else null,
-        1200 => if (@hasDecl(c, "B1200")) c.B1200 else null,
-        1800 => if (@hasDecl(c, "B1800")) c.B1800 else null,
-        2400 => if (@hasDecl(c, "B2400")) c.B2400 else null,
-        4800 => if (@hasDecl(c, "B4800")) c.B4800 else null,
-        9600 => if (@hasDecl(c, "B9600")) c.B9600 else null,
-        19200 => if (@hasDecl(c, "B19200")) c.B19200 else null,
-        38400 => if (@hasDecl(c, "B38400")) c.B38400 else null,
-        57600 => if (@hasDecl(c, "B57600")) c.B57600 else null,
-        115200 => if (@hasDecl(c, "B115200")) c.B115200 else null,
-        230400 => if (@hasDecl(c, "B230400")) c.B230400 else null,
-        460800 => if (@hasDecl(c, "B460800")) c.B460800 else null,
-        500000 => if (@hasDecl(c, "B500000")) c.B500000 else null,
-        576000 => if (@hasDecl(c, "B576000")) c.B576000 else null,
-        921600 => if (@hasDecl(c, "B921600")) c.B921600 else null,
-        1000000 => if (@hasDecl(c, "B1000000")) c.B1000000 else null,
-        1152000 => if (@hasDecl(c, "B1152000")) c.B1152000 else null,
-        1500000 => if (@hasDecl(c, "B1500000")) c.B1500000 else null,
-        2000000 => if (@hasDecl(c, "B2000000")) c.B2000000 else null,
-        2500000 => if (@hasDecl(c, "B2500000")) c.B2500000 else null,
-        3000000 => if (@hasDecl(c, "B3000000")) c.B3000000 else null,
-        3500000 => if (@hasDecl(c, "B3500000")) c.B3500000 else null,
-        4000000 => if (@hasDecl(c, "B4000000")) c.B4000000 else null,
+        0 => .B0,
+        50 => .B50,
+        75 => .B75,
+        110 => .B110,
+        134 => .B134,
+        150 => .B150,
+        200 => .B200,
+        300 => .B300,
+        600 => .B600,
+        1200 => .B1200,
+        1800 => .B1800,
+        2400 => .B2400,
+        4800 => .B4800,
+        9600 => .B9600,
+        19200 => .B19200,
+        38400 => .B38400,
+        57600 => .B57600,
+        115200 => .B115200,
+        230400 => .B230400,
+        460800 => .B460800,
+        500000 => .B500000,
+        576000 => .B576000,
+        921600 => .B921600,
+        1000000 => .B1000000,
+        1152000 => .B1152000,
+        1500000 => .B1500000,
+        2000000 => .B2000000,
+        2500000 => .B2500000,
+        3000000 => .B3000000,
+        3500000 => .B3500000,
+        4000000 => .B4000000,
         else => null,
     };
 }
 
+fn setCc(termios_p: *c.termios, which: c.V, value: u32) void {
+    const idx: usize = @intFromEnum(which);
+    if (idx < termios_p.cc.len) {
+        termios_p.cc[idx] = @intCast(@min(value, 255));
+    }
+}
+
 fn applyMode(termios_p: *c.termios, opcode: u8, value: u32) void {
+    const on = value != 0;
     switch (opcode) {
-        VINTR => setControlChar(termios_p, "VINTR", value),
-        VQUIT => setControlChar(termios_p, "VQUIT", value),
-        VERASE => setControlChar(termios_p, "VERASE", value),
-        VKILL => setControlChar(termios_p, "VKILL", value),
-        VEOF => setControlChar(termios_p, "VEOF", value),
-        VEOL => setControlChar(termios_p, "VEOL", value),
-        VEOL2 => setControlChar(termios_p, "VEOL2", value),
-        VSTART => setControlChar(termios_p, "VSTART", value),
-        VSTOP => setControlChar(termios_p, "VSTOP", value),
-        VSUSP => setControlChar(termios_p, "VSUSP", value),
-        VDSUSP => setControlChar(termios_p, "VDSUSP", value),
-        VREPRINT => setControlChar(termios_p, "VREPRINT", value),
-        VWERASE => setControlChar(termios_p, "VWERASE", value),
-        VLNEXT => setControlChar(termios_p, "VLNEXT", value),
-        VFLUSH => setControlChar(termios_p, "VDISCARD", value),
-        VSWTCH => setControlChar(termios_p, "VSWTCH", value),
-        VSTATUS => setControlChar(termios_p, "VSTATUS", value),
-        VDISCARD => setControlChar(termios_p, "VDISCARD", value),
+        VINTR => setCc(termios_p, .INTR, value),
+        VQUIT => setCc(termios_p, .QUIT, value),
+        VERASE => setCc(termios_p, .ERASE, value),
+        VKILL => setCc(termios_p, .KILL, value),
+        VEOF => setCc(termios_p, .EOF, value),
+        VEOL => setCc(termios_p, .EOL, value),
+        VEOL2 => setCc(termios_p, .EOL2, value),
+        VSTART => setCc(termios_p, .START, value),
+        VSTOP => setCc(termios_p, .STOP, value),
+        VSUSP => setCc(termios_p, .SUSP, value),
+        VREPRINT => setCc(termios_p, .REPRINT, value),
+        VWERASE => setCc(termios_p, .WERASE, value),
+        VLNEXT => setCc(termios_p, .LNEXT, value),
+        VFLUSH, VDISCARD => setCc(termios_p, .DISCARD, value),
+        VSWTCH => setCc(termios_p, .SWTC, value),
 
-        IGNPAR => setFlagByName(&termios_p.c_iflag, "IGNPAR", value),
-        PARMRK => setFlagByName(&termios_p.c_iflag, "PARMRK", value),
-        INPCK => setFlagByName(&termios_p.c_iflag, "INPCK", value),
-        ISTRIP => setFlagByName(&termios_p.c_iflag, "ISTRIP", value),
-        INLCR => setFlagByName(&termios_p.c_iflag, "INLCR", value),
-        IGNCR => setFlagByName(&termios_p.c_iflag, "IGNCR", value),
-        ICRNL => setFlagByName(&termios_p.c_iflag, "ICRNL", value),
-        IUCLC => setFlagByName(&termios_p.c_iflag, "IUCLC", value),
-        IXON => setFlagByName(&termios_p.c_iflag, "IXON", value),
-        IXANY => setFlagByName(&termios_p.c_iflag, "IXANY", value),
-        IXOFF => setFlagByName(&termios_p.c_iflag, "IXOFF", value),
-        IMAXBEL => setFlagByName(&termios_p.c_iflag, "IMAXBEL", value),
+        IGNPAR => termios_p.iflag.IGNPAR = on,
+        PARMRK => termios_p.iflag.PARMRK = on,
+        INPCK => termios_p.iflag.INPCK = on,
+        ISTRIP => termios_p.iflag.ISTRIP = on,
+        INLCR => termios_p.iflag.INLCR = on,
+        IGNCR => termios_p.iflag.IGNCR = on,
+        ICRNL => termios_p.iflag.ICRNL = on,
+        IUCLC => termios_p.iflag.IUCLC = on,
+        IXON => termios_p.iflag.IXON = on,
+        IXANY => termios_p.iflag.IXANY = on,
+        IXOFF => termios_p.iflag.IXOFF = on,
+        IMAXBEL => termios_p.iflag.IMAXBEL = on,
 
-        ISIG => setFlagByName(&termios_p.c_lflag, "ISIG", value),
-        ICANON => setFlagByName(&termios_p.c_lflag, "ICANON", value),
-        XCASE => setFlagByName(&termios_p.c_lflag, "XCASE", value),
-        ECHO => setFlagByName(&termios_p.c_lflag, "ECHO", value),
-        ECHOE => setFlagByName(&termios_p.c_lflag, "ECHOE", value),
-        ECHOK => setFlagByName(&termios_p.c_lflag, "ECHOK", value),
-        ECHONL => setFlagByName(&termios_p.c_lflag, "ECHONL", value),
-        NOFLSH => setFlagByName(&termios_p.c_lflag, "NOFLSH", value),
-        TOSTOP => setFlagByName(&termios_p.c_lflag, "TOSTOP", value),
-        IEXTEN => setFlagByName(&termios_p.c_lflag, "IEXTEN", value),
-        ECHOCTL => setFlagByName(&termios_p.c_lflag, "ECHOCTL", value),
-        ECHOKE => setFlagByName(&termios_p.c_lflag, "ECHOKE", value),
-        PENDIN => setFlagByName(&termios_p.c_lflag, "PENDIN", value),
+        ISIG => termios_p.lflag.ISIG = on,
+        ICANON => termios_p.lflag.ICANON = on,
+        XCASE => termios_p.lflag.XCASE = on,
+        ECHO => termios_p.lflag.ECHO = on,
+        ECHOE => termios_p.lflag.ECHOE = on,
+        ECHOK => termios_p.lflag.ECHOK = on,
+        ECHONL => termios_p.lflag.ECHONL = on,
+        NOFLSH => termios_p.lflag.NOFLSH = on,
+        TOSTOP => termios_p.lflag.TOSTOP = on,
+        IEXTEN => termios_p.lflag.IEXTEN = on,
+        ECHOCTL => termios_p.lflag.ECHOCTL = on,
+        ECHOKE => termios_p.lflag.ECHOKE = on,
+        PENDIN => termios_p.lflag.PENDIN = on,
 
-        OPOST => setFlagByName(&termios_p.c_oflag, "OPOST", value),
-        OLCUC => setFlagByName(&termios_p.c_oflag, "OLCUC", value),
-        ONLCR => setFlagByName(&termios_p.c_oflag, "ONLCR", value),
-        OCRNL => setFlagByName(&termios_p.c_oflag, "OCRNL", value),
-        ONOCR => setFlagByName(&termios_p.c_oflag, "ONOCR", value),
-        ONLRET => setFlagByName(&termios_p.c_oflag, "ONLRET", value),
+        OPOST => termios_p.oflag.OPOST = on,
+        OLCUC => termios_p.oflag.OLCUC = on,
+        ONLCR => termios_p.oflag.ONLCR = on,
+        OCRNL => termios_p.oflag.OCRNL = on,
+        ONOCR => termios_p.oflag.ONOCR = on,
+        ONLRET => termios_p.oflag.ONLRET = on,
 
-        CS7 => setControlModeSize(termios_p, "CS7"),
-        CS8 => setControlModeSize(termios_p, "CS8"),
-        PARENB => setFlagByName(&termios_p.c_cflag, "PARENB", value),
-        PARODD => setFlagByName(&termios_p.c_cflag, "PARODD", value),
+        CS7 => termios_p.cflag.CSIZE = .CS7,
+        CS8 => termios_p.cflag.CSIZE = .CS8,
+        PARENB => termios_p.cflag.PARENB = on,
+        PARODD => termios_p.cflag.PARODD = on,
 
         TTY_OP_ISPEED => if (baudToSpeed(value)) |speed| {
-            _ = c.cfsetispeed(termios_p, speed);
+            _ = compat.cfsetispeed(termios_p, speed);
         },
         TTY_OP_OSPEED => if (baudToSpeed(value)) |speed| {
-            _ = c.cfsetospeed(termios_p, speed);
+            _ = compat.cfsetospeed(termios_p, speed);
         },
 
         else => {},
     }
 }
 
-fn setControlChar(termios_p: *c.termios, comptime decl_name: []const u8, value: u32) void {
-    if (!@hasDecl(c, decl_name)) return;
-
-    const cc_index: usize = @intCast(@field(c, decl_name));
-    if (cc_index >= termios_p.c_cc.len) return;
-
-    const cc_type = @TypeOf(termios_p.c_cc[0]);
-    const max_value: u32 = std.math.maxInt(cc_type);
-    termios_p.c_cc[cc_index] = @intCast(@min(value, max_value));
-}
-
-fn setFlagByName(field: anytype, comptime decl_name: []const u8, value: u32) void {
-    if (!@hasDecl(c, decl_name)) return;
-    applyFlag(field, @field(c, decl_name), value != 0);
-}
-
-fn applyFlag(field: anytype, mask: anytype, enabled: bool) void {
-    const field_type = @TypeOf(field.*);
-    const typed_mask: field_type = @intCast(mask);
-
-    if (enabled) {
-        field.* |= typed_mask;
-    } else {
-        field.* &= ~typed_mask;
-    }
-}
-
-fn setControlModeSize(termios_p: *c.termios, comptime decl_name: []const u8) void {
-    if (!@hasDecl(c, "CSIZE") or !@hasDecl(c, decl_name)) return;
-
-    const cflag_type = @TypeOf(termios_p.c_cflag);
-    termios_p.c_cflag &= ~@as(cflag_type, @intCast(c.CSIZE));
-    termios_p.c_cflag |= @as(cflag_type, @intCast(@field(c, decl_name)));
-}
-
-fn appendEncodedMode(list: *std.ArrayList(u8), opcode: u8, value: u32) !void {
-    try list.append(opcode);
+fn appendEncodedMode(allocator: std.mem.Allocator, list: *std.ArrayList(u8), opcode: u8, value: u32) !void {
+    try list.append(allocator, opcode);
 
     var bytes: [4]u8 = undefined;
     std.mem.writeInt(u32, &bytes, value, .big);
-    try list.appendSlice(&bytes);
+    try list.appendSlice(allocator, &bytes);
 }
 
 test "encodeMinimalModes includes expected defaults" {
@@ -487,55 +440,36 @@ test "encodeTerminalModes always terminates with TTY_OP_END" {
 }
 
 test "speed conversion uses baud values instead of raw termios constants" {
-    if (@hasDecl(c, "B38400")) {
-        try std.testing.expectEqual(@as(u32, 38400), speedToBaud(c.B38400));
-        try std.testing.expectEqual(c.B38400, baudToSpeed(38400).?);
-    }
-
+    try std.testing.expectEqual(@as(u32, 38400), speedToBaud(.B38400));
+    try std.testing.expectEqual(c.speed_t.B38400, baudToSpeed(38400).?);
     try std.testing.expectEqual(@as(?c.speed_t, null), baudToSpeed(12345));
 }
 
 test "applyEncodedTerminalModesToTermios updates flags control chars and speed" {
     const allocator = std.testing.allocator;
 
-    var encoded = std.ArrayList(u8).init(allocator);
-    defer encoded.deinit();
+    var encoded: std.ArrayList(u8) = .empty;
+    defer encoded.deinit(allocator);
 
-    try appendEncodedMode(&encoded, ECHO, 0);
-    try appendEncodedMode(&encoded, ICANON, 0);
-    try appendEncodedMode(&encoded, IXON, 1);
-    try appendEncodedMode(&encoded, VERASE, 127);
-    try appendEncodedMode(&encoded, OPOST, 1);
-    try appendEncodedMode(&encoded, TTY_OP_ISPEED, 38400);
-    try appendEncodedMode(&encoded, TTY_OP_OSPEED, 38400);
-    try encoded.append(TTY_OP_END);
+    try appendEncodedMode(allocator, &encoded, ECHO, 0);
+    try appendEncodedMode(allocator, &encoded, ICANON, 0);
+    try appendEncodedMode(allocator, &encoded, IXON, 1);
+    try appendEncodedMode(allocator, &encoded, VERASE, 127);
+    try appendEncodedMode(allocator, &encoded, OPOST, 1);
+    try appendEncodedMode(allocator, &encoded, TTY_OP_ISPEED, 38400);
+    try appendEncodedMode(allocator, &encoded, TTY_OP_OSPEED, 38400);
+    try encoded.append(allocator, TTY_OP_END);
 
     var termios_p = std.mem.zeroes(c.termios);
     try applyEncodedTerminalModesToTermios(&termios_p, encoded.items);
 
-    if (@hasDecl(c, "ECHO")) {
-        const echo_mask: @TypeOf(termios_p.c_lflag) = @intCast(c.ECHO);
-        try std.testing.expect(termios_p.c_lflag & echo_mask == 0);
-    }
-    if (@hasDecl(c, "ICANON")) {
-        const icanon_mask: @TypeOf(termios_p.c_lflag) = @intCast(c.ICANON);
-        try std.testing.expect(termios_p.c_lflag & icanon_mask == 0);
-    }
-    if (@hasDecl(c, "IXON")) {
-        const ixon_mask: @TypeOf(termios_p.c_iflag) = @intCast(c.IXON);
-        try std.testing.expect(termios_p.c_iflag & ixon_mask != 0);
-    }
-    if (@hasDecl(c, "OPOST")) {
-        const opost_mask: @TypeOf(termios_p.c_oflag) = @intCast(c.OPOST);
-        try std.testing.expect(termios_p.c_oflag & opost_mask != 0);
-    }
-    if (@hasDecl(c, "VERASE")) {
-        try std.testing.expectEqual(@as(@TypeOf(termios_p.c_cc[0]), 127), termios_p.c_cc[@intCast(c.VERASE)]);
-    }
-    if (baudToSpeed(38400) != null) {
-        try std.testing.expectEqual(@as(u32, 38400), speedToBaud(c.cfgetispeed(&termios_p)));
-        try std.testing.expectEqual(@as(u32, 38400), speedToBaud(c.cfgetospeed(&termios_p)));
-    }
+    try std.testing.expect(!termios_p.lflag.ECHO);
+    try std.testing.expect(!termios_p.lflag.ICANON);
+    try std.testing.expect(termios_p.iflag.IXON);
+    try std.testing.expect(termios_p.oflag.OPOST);
+    try std.testing.expectEqual(@as(u8, 127), termios_p.cc[@intFromEnum(c.V.ERASE)]);
+    try std.testing.expectEqual(@as(u32, 38400), speedToBaud(compat.cfgetispeed(&termios_p)));
+    try std.testing.expectEqual(@as(u32, 38400), speedToBaud(compat.cfgetospeed(&termios_p)));
 }
 
 test "applyEncodedTerminalModesToTermios rejects truncated payloads" {
