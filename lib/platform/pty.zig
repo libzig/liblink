@@ -1,19 +1,16 @@
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("../compat.zig");
 const user = @import("user.zig");
 const ttymodes = @import("../protocol/ttymodes.zig");
 
-// External C functions for PTY
 extern "c" fn grantpt(fd: c_int) c_int;
 extern "c" fn unlockpt(fd: c_int) c_int;
 extern "c" fn ptsname(fd: c_int) [*:0]const u8;
 extern "c" fn tcgetpgrp(fd: c_int) c_int;
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-extern "c" var environ: [*:null]?[*:0]u8;
 
 /// PTY (Pseudo-Terminal) for shell sessions
-///
-/// Platform-specific implementation for Linux/Unix
 pub const Pty = struct {
     master_fd: posix.fd_t,
     slave_path: []const u8,
@@ -21,17 +18,14 @@ pub const Pty = struct {
 
     const Self = @This();
 
-    /// Create a new PTY pair
     pub fn create(allocator: std.mem.Allocator) !Self {
-        // Open PTY master
-        const master_fd = try posix.open(
+        const master_fd = try compat.open(
             "/dev/ptmx",
             .{ .ACCMODE = .RDWR, .NOCTTY = true },
             0,
         );
-        errdefer posix.close(master_fd);
+        errdefer compat.closeFd(master_fd);
 
-        // Grant access and unlock
         if (grantpt(master_fd) != 0) {
             return error.GrantPtFailed;
         }
@@ -40,7 +34,6 @@ pub const Pty = struct {
             return error.UnlockPtFailed;
         }
 
-        // Get slave device name
         const slave_name_ptr = ptsname(master_fd);
         const slave_name = std.mem.span(slave_name_ptr);
         const slave_path = try allocator.dupe(u8, slave_name);
@@ -53,23 +46,19 @@ pub const Pty = struct {
         };
     }
 
-    /// Clean up PTY
     pub fn deinit(self: *Self) void {
-        posix.close(self.master_fd);
+        compat.closeFd(self.master_fd);
         self.allocator.free(self.slave_path);
     }
 
-    /// Read data from PTY master (shell output)
     pub fn read(self: *Self, buffer: []u8) !usize {
-        return posix.read(self.master_fd, buffer);
+        return compat.readFd(self.master_fd, buffer);
     }
 
-    /// Write data to PTY master (shell input)
     pub fn write(self: *Self, data: []const u8) !usize {
-        return posix.write(self.master_fd, data);
+        return compat.writeFd(self.master_fd, data);
     }
 
-    /// Set terminal window size
     pub fn setWindowSize(self: *Self, rows: u16, cols: u16) !void {
         const winsize = posix.winsize{
             .row = rows,
@@ -78,17 +67,15 @@ pub const Pty = struct {
             .ypixel = 0,
         };
 
-        const TIOCSWINSZ = 0x5414; // Linux ioctl number for setting window size
-        const result = std.c.ioctl(self.master_fd, TIOCSWINSZ, @intFromPtr(&winsize));
+        const TIOCSWINSZ = 0x5414;
+        const result = compat.ioctlRaw(self.master_fd, TIOCSWINSZ, @intFromPtr(&winsize));
         if (result != 0) {
             return error.IoctlFailed;
         }
 
-        // Some interactive programs do not reliably refresh unless the
-        // foreground process group receives SIGWINCH after the PTY size changes.
         const pgrp = tcgetpgrp(self.master_fd);
         if (pgrp > 0) {
-            std.posix.kill(-pgrp, std.posix.SIG.WINCH) catch {};
+            compat.killRaw(-pgrp, @intFromEnum(std.posix.SIG.WINCH)) catch {};
         }
     }
 };
@@ -108,80 +95,65 @@ pub const ShellEnv = struct {
     modes: ?[]const u8 = null,
 };
 
-/// Spawn a shell in a PTY
 pub fn spawnShell(pty: *Pty, env: ShellEnv) !posix.pid_t {
-    const pid = try posix.fork();
+    const pid = try compat.fork();
 
     if (pid == 0) {
-        // Child process
         childSetup(pty, env) catch |err| {
             std.debug.print("Child setup failed: {}\n", .{err});
-            std.process.exit(1);
+            compat.exitNow(1);
         };
-        // If we get here, exec failed
-        std.process.exit(1);
+        compat.exitNow(1);
     }
 
-    // Parent process - return child PID
     return pid;
 }
 
-/// Child process setup (runs in forked child)
 fn childSetup(pty: *Pty, env: ShellEnv) !void {
-    // Create new session
     if (std.c.setsid() < 0) {
         return error.SetsidFailed;
     }
 
-    // Open PTY slave
-    var slave_fd = try posix.open(
+    var slave_fd = try compat.open(
         pty.slave_path,
         .{ .ACCMODE = .RDWR },
         0,
     );
 
-    // Make slave the controlling terminal
-    const TIOCSCTTY = 0x540E; // Linux ioctl number for setting controlling terminal
-    if (std.c.ioctl(slave_fd, TIOCSCTTY, @as(c_int, 0)) != 0) {
-        posix.close(slave_fd);
+    const TIOCSCTTY = 0x540E;
+    if (compat.ioctlRaw(slave_fd, TIOCSCTTY, 0) != 0) {
+        compat.closeFd(slave_fd);
         return error.IoctlFailed;
     }
 
-    // Redirect stdin, stdout, stderr to PTY slave
-    posix.dup2(slave_fd, 0) catch {
-        posix.close(slave_fd);
+    compat.dup2(slave_fd, 0) catch {
+        compat.closeFd(slave_fd);
         return error.DupFailed;
     };
-    posix.dup2(slave_fd, 1) catch {
-        posix.close(slave_fd);
+    compat.dup2(slave_fd, 1) catch {
+        compat.closeFd(slave_fd);
         return error.DupFailed;
     };
-    posix.dup2(slave_fd, 2) catch {
-        posix.close(slave_fd);
+    compat.dup2(slave_fd, 2) catch {
+        compat.closeFd(slave_fd);
         return error.DupFailed;
     };
 
-    // Close original slave fd if it's not 0, 1, or 2
     if (slave_fd > 2) {
-        posix.close(slave_fd);
-        slave_fd = 0; // sentinel — fd is now stdin
+        compat.closeFd(slave_fd);
+        slave_fd = 0;
     }
 
-    // Close master fd (child doesn't need it)
-    posix.close(pty.master_fd);
+    compat.closeFd(pty.master_fd);
 
     if (env.modes) |modes| {
         ttymodes.applyTerminalModes(slave_fd, modes) catch {};
     }
 
-    // Apply user identity (setuid/setgid) — must happen after PTY setup
-    // but before exec. If the server isn't running as root, initgroups
-    // will fail; skip silently since the shell works as the current user.
     if (env.uid != null and env.gid != null) {
         user.applyIdentityRaw(env.user, env.uid.?, env.gid.?) catch {};
     }
 
-    // Set environment variables (same as SSH does)
     _ = setenv("TERM", env.term, 1);
     _ = setenv("HOME", env.home, 1);
     _ = setenv("SHELL", env.shell, 1);
@@ -193,9 +165,6 @@ fn childSetup(pty: *Pty, env: ShellEnv) !void {
     if (env.lc_ctype) |lc_ctype| _ = setenv("LC_CTYPE", lc_ctype, 1);
     if (env.colorterm) |colorterm| _ = setenv("COLORTERM", colorterm, 1);
 
-    // SSH runs a LOGIN shell for PTY sessions (argv[0] starts with '-')
-    // This is shell-agnostic - works for bash, zsh, fish, etc.
-    // Example: "/bin/zsh" -> argv[0] = "-zsh", "/bin/bash" -> argv[0] = "-bash"
     const shell_path = std.mem.span(env.shell);
     const basename_start = if (std.mem.lastIndexOfScalar(u8, shell_path, '/')) |idx|
         idx + 1
@@ -203,18 +172,15 @@ fn childSetup(pty: *Pty, env: ShellEnv) !void {
         0;
     const basename = shell_path[basename_start..];
 
-    // Create login shell name by prefixing basename with '-'
     var login_name_buf: [256]u8 = undefined;
     login_name_buf[0] = '-';
     @memcpy(login_name_buf[1 .. 1 + basename.len], basename);
     login_name_buf[1 + basename.len] = 0;
 
     const argv = [_:null]?[*:0]const u8{
-        @ptrCast(&login_name_buf), // argv[0] = "-{shell}" (login shell)
+        @ptrCast(&login_name_buf),
         null,
     };
 
-    // exec never returns on success
-    const err = posix.execveZ(env.shell, &argv, @ptrCast(environ));
-    return err;
+    return compat.execveZ(env.shell, &argv, @ptrCast(std.c.environ));
 }

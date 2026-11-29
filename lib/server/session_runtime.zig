@@ -6,6 +6,7 @@ const wire = @import("../protocol/wire.zig");
 const pty = @import("../platform/pty.zig");
 const user = @import("../platform/user.zig");
 const sftp = @import("../sftp/sftp.zig");
+const compat = @import("../compat.zig");
 
 pub const SessionMode = enum {
     shell,
@@ -84,18 +85,18 @@ const PtySession = struct {
         // Give the process a moment to exit gracefully
         var exited = false;
         for (0..10) |_| {
-            const wait_result = std.posix.waitpid(self.pid, std.c.W.NOHANG);
+            const wait_result = compat.waitpid(self.pid, std.c.W.NOHANG);
             if (wait_result.pid != 0) {
                 exited = true;
                 break;
             }
-            std.Thread.sleep(10 * std.time.ns_per_ms);
+            compat.sleepNs(10 * std.time.ns_per_ms);
         }
 
         // Force kill if still running
         if (!exited) {
             std.posix.kill(self.pid, std.posix.SIG.KILL) catch {};
-            _ = std.posix.waitpid(self.pid, 0);
+            _ = compat.waitpid(self.pid, 0);
         }
 
         self.pty.deinit();
@@ -168,9 +169,9 @@ pub const SessionRuntime = struct {
         }
 
         var session_started = false;
-        const session_deadline = std.time.milliTimestamp() + 30000;
+        const session_deadline = compat.milliTimestamp() + 30000;
         while (!session_started) {
-            if (std.time.milliTimestamp() >= session_deadline) {
+            if (compat.milliTimestamp() >= session_deadline) {
                 return error.SessionRequestTimeout;
             }
 
@@ -203,13 +204,13 @@ pub const SessionRuntime = struct {
     fn waitForSessionChannel(self: *Self, server_conn: *connection.ServerConnection, timeout_ms: u32) !u64 {
         _ = self;
 
-        const deadline_ms = std.time.milliTimestamp() + @as(i64, @intCast(timeout_ms));
-        while (std.time.milliTimestamp() < deadline_ms) {
+        const deadline_ms = compat.milliTimestamp() + @as(i64, @intCast(timeout_ms));
+        while (compat.milliTimestamp() < deadline_ms) {
             server_conn.transport.poll(50) catch {};
 
             const stream_id = server_conn.acceptChannel() catch |err| {
                 std.log.debug("acceptChannel while waiting for session: {}", .{err});
-                std.Thread.sleep(2 * std.time.ns_per_ms);
+                compat.sleepNs(2 * std.time.ns_per_ms);
                 continue;
             };
             return stream_id;
@@ -447,8 +448,8 @@ pub const SessionRuntime = struct {
 
         var exit_code: u32 = 1;
         switch (result.term) {
-            .Exited => |code| exit_code = code,
-            .Signal => |sig| exit_code = 128 + @as(u32, @intCast(sig)),
+            .exited => |code| exit_code = code,
+            .signal => |sig| exit_code = 128 + @as(u32, @intFromEnum(sig)),
             else => {},
         }
 
@@ -471,7 +472,7 @@ pub const SessionRuntime = struct {
         var derived_root: ?[]u8 = null;
         defer if (derived_root) |root| self.allocator.free(root);
 
-        const sftp_root = std.process.getEnvVarOwned(self.allocator, "SL_SFTP_ROOT") catch |err| switch (err) {
+        const sftp_root = compat.getEnvVarOwned(self.allocator, "SL_SFTP_ROOT") catch |err| switch (err) {
             error.EnvironmentVariableNotFound => null,
             else => return err,
         };
@@ -489,7 +490,7 @@ pub const SessionRuntime = struct {
                 break :blk derived_root.?;
             } else |_| {}
 
-            const cwd = try std.posix.getcwd(&root_buf);
+            const cwd = try compat.getcwd(&root_buf);
             break :blk cwd;
         };
 
@@ -632,7 +633,7 @@ pub const SessionRuntime = struct {
                 if (err == error.WouldBlock) {
                     stall_count += 1;
                     if (stall_count > 4000) return error.PtyWriteStalled;
-                    std.Thread.sleep(250 * std.time.ns_per_us);
+                    compat.sleepNs(250 * std.time.ns_per_us);
                     continue;
                 }
                 return err;
@@ -641,7 +642,7 @@ pub const SessionRuntime = struct {
             if (chunk_len == 0) {
                 stall_count += 1;
                 if (stall_count > 4000) return error.PtyWriteStalled;
-                std.Thread.sleep(250 * std.time.ns_per_us);
+                compat.sleepNs(250 * std.time.ns_per_us);
                 continue;
             }
 
@@ -667,18 +668,14 @@ pub const SessionRuntime = struct {
 
         var pty_buffer: [16384]u8 = undefined;
         var channel_buffer: [16384]u8 = undefined;
-        var pending_client = std.ArrayListUnmanaged(u8){};
+        var pending_client: std.ArrayList(u8) = .empty;
         defer pending_client.deinit(self.allocator);
 
-        const flags = try std.posix.fcntl(p.master_fd, std.posix.F.GETFL, 0);
-        _ = try std.posix.fcntl(p.master_fd, std.posix.F.SETFL, flags | @as(u32, @bitCast(std.posix.O{ .NONBLOCK = true })));
+        const flags = try compat.fcntl(p.master_fd, std.posix.F.GETFL, 0);
+        _ = try compat.fcntl(p.master_fd, std.posix.F.SETFL, flags | @as(u32, @bitCast(std.posix.O{ .NONBLOCK = true })));
 
-        // Keepalive probing for dead-client detection.
-        // When idle, the server periodically sends a QUIC PING.  If the
-        // client is dead the UDP packet provokes ICMP port-unreachable,
-        // which poll() surfaces as ConnectionRefused on the next recv.
-        var last_client_activity = std.time.milliTimestamp();
-        var last_keepalive_sent = std.time.milliTimestamp();
+        var last_client_activity = compat.milliTimestamp();
+        var last_keepalive_sent = compat.milliTimestamp();
         const keepalive_interval_ms: i64 = 15_000; // probe every 15s
 
         var exit_reason: []const u8 = "unknown";
@@ -709,7 +706,7 @@ pub const SessionRuntime = struct {
             };
 
             if (channel_len > 0) {
-                last_client_activity = std.time.milliTimestamp();
+                last_client_activity = compat.milliTimestamp();
                 try pending_client.appendSlice(self.allocator, channel_buffer[0..channel_len]);
 
                 while (try nextClientChannelMessageLen(pending_client.items)) |msg_len| {
@@ -758,7 +755,7 @@ pub const SessionRuntime = struct {
             const pty_len = p.read(&pty_buffer) catch |err| {
                 if (err == error.WouldBlock) {
                     // Check if child process has exited
-                    const wait_result = std.posix.waitpid(session.pid, std.c.W.NOHANG);
+                    const wait_result = compat.waitpid(session.pid, std.c.W.NOHANG);
                     if (wait_result.pid != 0) {
                         exit_reason = "child process exited";
                         break;
@@ -767,7 +764,7 @@ pub const SessionRuntime = struct {
                     // Keepalive probe: after 15s of silence, send a QUIC
                     // PING to provoke ICMP if the client is gone.  The
                     // next poll() iteration picks up ConnectionRefused.
-                    const now = std.time.milliTimestamp();
+                    const now = compat.milliTimestamp();
                     if (now - last_client_activity > keepalive_interval_ms and
                         now - last_keepalive_sent > keepalive_interval_ms)
                     {
@@ -820,11 +817,11 @@ pub const SessionRuntime = struct {
     }
 };
 
-fn appendWireString(list: *std.ArrayList(u8), value: []const u8) !void {
+fn appendWireString(allocator: std.mem.Allocator, list: *std.ArrayList(u8), value: []const u8) !void {
     var len_bytes: [4]u8 = undefined;
     std.mem.writeInt(u32, &len_bytes, @intCast(value.len), .big);
-    try list.appendSlice(&len_bytes);
-    try list.appendSlice(value);
+    try list.appendSlice(allocator, &len_bytes);
+    try list.appendSlice(allocator, value);
 }
 
 test "isValidTermName accepts expected terminal names" {
@@ -876,32 +873,32 @@ test "nextClientChannelMessageLen handles channel data packet boundaries" {
 test "nextClientChannelMessageLen parses shell and exec requests" {
     const allocator = std.testing.allocator;
 
-    var shell_msg = std.ArrayList(u8).init(allocator);
-    defer shell_msg.deinit();
-    try shell_msg.append(98);
-    try appendWireString(&shell_msg, "shell");
-    try shell_msg.append(1);
+    var shell_msg: std.ArrayList(u8) = .empty;
+    defer shell_msg.deinit(allocator);
+    try shell_msg.append(allocator, 98);
+    try appendWireString(allocator, &shell_msg, "shell");
+    try shell_msg.append(allocator, 1);
     try std.testing.expectEqual(@as(?usize, shell_msg.items.len), try SessionRuntime.nextClientChannelMessageLen(shell_msg.items));
 
-    var exec_msg = std.ArrayList(u8).init(allocator);
-    defer exec_msg.deinit();
-    try exec_msg.append(98);
-    try appendWireString(&exec_msg, "exec");
-    try exec_msg.append(0);
-    try appendWireString(&exec_msg, "echo ok");
+    var exec_msg: std.ArrayList(u8) = .empty;
+    defer exec_msg.deinit(allocator);
+    try exec_msg.append(allocator, 98);
+    try appendWireString(allocator, &exec_msg, "exec");
+    try exec_msg.append(allocator, 0);
+    try appendWireString(allocator, &exec_msg, "echo ok");
     try std.testing.expectEqual(@as(?usize, exec_msg.items.len), try SessionRuntime.nextClientChannelMessageLen(exec_msg.items));
 }
 
 test "nextClientChannelMessageLen parses env requests" {
     const allocator = std.testing.allocator;
 
-    var env_msg = std.ArrayList(u8).init(allocator);
-    defer env_msg.deinit();
-    try env_msg.append(98);
-    try appendWireString(&env_msg, "env");
-    try env_msg.append(1);
-    try appendWireString(&env_msg, "LANG");
-    try appendWireString(&env_msg, "en_US.UTF-8");
+    var env_msg: std.ArrayList(u8) = .empty;
+    defer env_msg.deinit(allocator);
+    try env_msg.append(allocator, 98);
+    try appendWireString(allocator, &env_msg, "env");
+    try env_msg.append(allocator, 1);
+    try appendWireString(allocator, &env_msg, "LANG");
+    try appendWireString(allocator, &env_msg, "en_US.UTF-8");
 
     try std.testing.expectEqual(@as(?usize, env_msg.items.len), try SessionRuntime.nextClientChannelMessageLen(env_msg.items));
 }
@@ -909,14 +906,14 @@ test "nextClientChannelMessageLen parses env requests" {
 test "nextClientChannelMessageLen parses pty-req and rejects truncated modes" {
     const allocator = std.testing.allocator;
 
-    var pty_req = std.ArrayList(u8).init(allocator);
-    defer pty_req.deinit();
-    try pty_req.append(98);
-    try appendWireString(&pty_req, "pty-req");
-    try pty_req.append(1);
-    try appendWireString(&pty_req, "xterm-256color");
+    var pty_req: std.ArrayList(u8) = .empty;
+    defer pty_req.deinit(allocator);
+    try pty_req.append(allocator, 98);
+    try appendWireString(allocator, &pty_req, "pty-req");
+    try pty_req.append(allocator, 1);
+    try appendWireString(allocator, &pty_req, "xterm-256color");
 
-    try pty_req.appendSlice(&[_]u8{
+    try pty_req.appendSlice(allocator, &[_]u8{
         0,
         0,
         0,
@@ -934,7 +931,7 @@ test "nextClientChannelMessageLen parses pty-req and rejects truncated modes" {
         0,
         0,
     });
-    try appendWireString(&pty_req, "\x00");
+    try appendWireString(allocator, &pty_req, "\x00");
 
     try std.testing.expectEqual(@as(?usize, pty_req.items.len), try SessionRuntime.nextClientChannelMessageLen(pty_req.items));
 

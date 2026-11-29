@@ -1,8 +1,9 @@
 const std = @import("std");
 const libfast = @import("libfast");
+const compat = @import("../compat.zig");
 
 pub fn defaultPath(allocator: std.mem.Allocator) ![]u8 {
-    const home = std.process.getEnvVarOwned(allocator, "HOME") catch |err| switch (err) {
+    const home = compat.getEnvVarOwned(allocator, "HOME") catch |err| switch (err) {
         error.EnvironmentVariableNotFound => return error.HomeNotSet,
         else => return err,
     };
@@ -27,16 +28,16 @@ pub fn loadFingerprintsForHost(allocator: std.mem.Allocator, host_key: []const u
 }
 
 pub fn loadFingerprintsForHostAtPath(allocator: std.mem.Allocator, path: []const u8, host_key: []const u8) ![][]u8 {
-    const file = std.fs.cwd().openFile(path, .{}) catch |err| switch (err) {
+    const file = compat.openFile(path, .{}) catch |err| switch (err) {
         error.FileNotFound => return allocator.alloc([]u8, 0),
         else => return err,
     };
-    defer file.close();
+    defer compat.closeFile(file);
 
-    const content = try file.readToEndAlloc(allocator, 512 * 1024);
+    const content = try compat.fileReadToEndAlloc(file, allocator, 512 * 1024);
     defer allocator.free(content);
 
-    var list = std.ArrayListUnmanaged([]u8){};
+    var list: std.ArrayList([]u8) = .empty;
     errdefer {
         for (list.items) |fp| allocator.free(fp);
         list.deinit(allocator);
@@ -180,16 +181,15 @@ pub fn addFingerprintAtPath(
     }
 
     if (std.fs.path.dirname(path)) |dir| {
-        try std.fs.cwd().makePath(dir);
+        try compat.makePath(dir);
     }
 
-    const file = try std.fs.cwd().createFile(path, .{ .read = true, .truncate = false });
-    defer file.close();
-    try file.seekFromEnd(0);
+    const file = try compat.createFile(path, .{ .read = true, .truncate = false });
+    defer compat.closeFile(file);
 
     const line = try std.fmt.allocPrint(allocator, "{s} {s}\n", .{ host_key, fingerprint });
     defer allocator.free(line);
-    try file.writeAll(line);
+    try compat.fileAppendAll(file, line);
 }
 
 pub fn replaceFingerprintAtPath(
@@ -199,16 +199,16 @@ pub fn replaceFingerprintAtPath(
     fingerprint: []const u8,
 ) !void {
     const content = blk: {
-        const file = std.fs.cwd().openFile(path, .{}) catch |err| switch (err) {
+        const file = compat.openFile(path, .{}) catch |err| switch (err) {
             error.FileNotFound => break :blk try allocator.dupe(u8, ""),
             else => return err,
         };
-        defer file.close();
-        break :blk try file.readToEndAlloc(allocator, 512 * 1024);
+        defer compat.closeFile(file);
+        break :blk try compat.fileReadToEndAlloc(file, allocator, 512 * 1024);
     };
     defer allocator.free(content);
 
-    var output = std.ArrayListUnmanaged(u8){};
+    var output: std.ArrayList(u8) = .empty;
     defer output.deinit(allocator);
 
     var lines = std.mem.splitScalar(u8, content, '\n');
@@ -233,19 +233,19 @@ pub fn replaceFingerprintAtPath(
     }
 
     if (std.fs.path.dirname(path)) |dir| {
-        try std.fs.cwd().makePath(dir);
+        try compat.makePath(dir);
     }
 
-    const file = try std.fs.cwd().createFile(path, .{ .read = true, .truncate = true });
-    defer file.close();
+    const file = try compat.createFile(path, .{ .read = true, .truncate = true });
+    defer compat.closeFile(file);
 
     if (output.items.len > 0) {
-        try file.writeAll(output.items);
+        try compat.fileWriteAll(file, output.items);
     }
 
     const line = try std.fmt.allocPrint(allocator, "{s} {s}\n", .{ host_key, fingerprint });
     defer allocator.free(line);
-    try file.writeAll(line);
+    try compat.fileWriteAll(file, line);
 }
 
 test "known_hosts host key endpoint formatting" {
@@ -265,9 +265,9 @@ test "known_hosts add and load by explicit path" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/liblink-known-hosts-{}", .{std.time.nanoTimestamp()});
+    const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/liblink-known-hosts-{}", .{compat.nanoTimestamp()});
     defer allocator.free(tmp_path);
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
     try addFingerprintAtPath(allocator, tmp_path, "example.com:2222", "SHA256:abc");
     try addFingerprintAtPath(allocator, tmp_path, "example.com:2222", "SHA256:abc"); // dedupe
@@ -285,11 +285,11 @@ test "known_hosts loads fingerprint from OpenSSH ed25519 entry" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/liblink-known-hosts-openssh-{}", .{std.time.nanoTimestamp()});
+    const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/liblink-known-hosts-openssh-{}", .{compat.nanoTimestamp()});
     defer allocator.free(tmp_path);
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
-    const public_key: [32]u8 = [_]u8{0x42} ** 32;
+    const public_key: [32]u8 = @splat(0x42);
     const host_key_blob = try libfast.ssh_hostkey.encode_ed25519_host_key_blob(allocator, &public_key);
     defer allocator.free(host_key_blob);
 
@@ -308,7 +308,11 @@ test "known_hosts loads fingerprint from OpenSSH ed25519 entry" {
     );
     defer allocator.free(line);
 
-    try std.fs.cwd().writeFile(.{ .sub_path = tmp_path, .data = line });
+    {
+        const f = try compat.createFile(tmp_path, .{ .truncate = true });
+        defer compat.closeFile(f);
+        try compat.fileWriteAll(f, line);
+    }
 
     const fps = try loadFingerprintsForHostAtPath(allocator, tmp_path, "example.com:2222");
     defer freeFingerprints(allocator, fps);
@@ -321,9 +325,9 @@ test "known_hosts replace rewrites matching host entries" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/liblink-known-hosts-replace-{}", .{std.time.nanoTimestamp()});
+    const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/liblink-known-hosts-replace-{}", .{compat.nanoTimestamp()});
     defer allocator.free(tmp_path);
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
     const initial =
         \\# comment
@@ -332,11 +336,19 @@ test "known_hosts replace rewrites matching host entries" {
         \\other.example:2222 SHA256:keep-me
         \\
     ;
-    try std.fs.cwd().writeFile(.{ .sub_path = tmp_path, .data = initial });
+    {
+        const f = try compat.createFile(tmp_path, .{ .truncate = true });
+        defer compat.closeFile(f);
+        try compat.fileWriteAll(f, initial);
+    }
 
     try replaceFingerprintAtPath(allocator, tmp_path, "example.com:2222", "SHA256:new-fp");
 
-    const updated = try std.fs.cwd().readFileAlloc(allocator, tmp_path, 4096);
+    const updated = blk: {
+        const f = try compat.openFile(tmp_path, .{});
+        defer compat.closeFile(f);
+        break :blk try compat.fileReadToEndAlloc(f, allocator, 4096);
+    };
     defer allocator.free(updated);
 
     try testing.expect(std.mem.indexOf(u8, updated, "example.com:2222 SHA256:old-a") == null);

@@ -613,7 +613,7 @@ test "Ed25519 signature round-trip" {
 
     // Generate a valid Ed25519 keypair
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(std.Io.Threaded.global_single_threaded.io());
 
     // Convert to our format
     var private_key: [64]u8 = undefined;
@@ -676,7 +676,7 @@ test "Full key exchange - client and server" {
 
     // Generate a valid Ed25519 keypair
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(std.Io.Threaded.global_single_threaded.io());
 
     // Convert to our format - Ed25519 secret key includes public key in bytes[32..64]
     var host_private_key: [64]u8 = undefined;
@@ -721,7 +721,7 @@ test "Full key exchange - trusted host fingerprint enforcement" {
 
     // Generate server host keypair
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(std.Io.Threaded.global_single_threaded.io());
 
     var host_private_key: [64]u8 = undefined;
     @memcpy(&host_private_key, &ed_keypair.secret_key.bytes);

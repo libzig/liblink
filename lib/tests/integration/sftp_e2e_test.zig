@@ -4,14 +4,14 @@ const liblink = @import("../../liblink.zig");
 
 const Duplex = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
-    client_to_server: std.ArrayListUnmanaged([]u8) = .{},
-    server_to_client: std.ArrayListUnmanaged([]u8) = .{},
+    mutex: std.Io.Mutex = .init,
+    client_to_server: std.ArrayList([]u8) = .empty,
+    server_to_client: std.ArrayList([]u8) = .empty,
     closed: bool = false,
 
     fn deinit(self: *Duplex) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(liblink.compat.io());
+        defer self.mutex.unlock(liblink.compat.io());
 
         for (self.client_to_server.items) |packet| self.allocator.free(packet);
         for (self.server_to_client.items) |packet| self.allocator.free(packet);
@@ -20,54 +20,54 @@ const Duplex = struct {
     }
 
     fn close(self: *Duplex) void {
-        self.mutex.lock();
+        self.mutex.lockUncancelable(liblink.compat.io());
         self.closed = true;
-        self.mutex.unlock();
+        self.mutex.unlock(liblink.compat.io());
     }
 
     fn clientSend(self: *Duplex, data: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(liblink.compat.io());
+        defer self.mutex.unlock(liblink.compat.io());
         try self.client_to_server.append(self.allocator, try self.allocator.dupe(u8, data));
     }
 
     fn clientReceive(self: *Duplex, allocator: std.mem.Allocator) ![]u8 {
         _ = allocator;
         while (true) {
-            self.mutex.lock();
+            self.mutex.lockUncancelable(liblink.compat.io());
             if (self.server_to_client.items.len > 0) {
                 const msg = self.server_to_client.orderedRemove(0);
-                self.mutex.unlock();
+                self.mutex.unlock(liblink.compat.io());
                 return msg;
             }
             const done = self.closed;
-            self.mutex.unlock();
+            self.mutex.unlock(liblink.compat.io());
 
             if (done) return error.EndOfStream;
-            std.Thread.sleep(1_000_000);
+            liblink.compat.sleepNs(1_000_000);
         }
     }
 
     fn serverSend(self: *Duplex, data: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(liblink.compat.io());
+        defer self.mutex.unlock(liblink.compat.io());
         try self.server_to_client.append(self.allocator, try self.allocator.dupe(u8, data));
     }
 
     fn serverReceive(self: *Duplex, allocator: std.mem.Allocator) ![]u8 {
         _ = allocator;
         while (true) {
-            self.mutex.lock();
+            self.mutex.lockUncancelable(liblink.compat.io());
             if (self.client_to_server.items.len > 0) {
                 const msg = self.client_to_server.orderedRemove(0);
-                self.mutex.unlock();
+                self.mutex.unlock(liblink.compat.io());
                 return msg;
             }
             const done = self.closed;
-            self.mutex.unlock();
+            self.mutex.unlock(liblink.compat.io());
 
             if (done) return error.EndOfStream;
-            std.Thread.sleep(1_000_000);
+            liblink.compat.sleepNs(1_000_000);
         }
     }
 };
@@ -115,10 +115,10 @@ fn serverThreadMain(ctx: *ServerThreadCtx) void {
 test "Integration: in-process SFTP client/server e2e" {
     const allocator = testing.allocator;
 
-    const tmp_root = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-e2e-{}", .{std.time.nanoTimestamp()});
+    const tmp_root = try std.fmt.allocPrint(allocator, "/tmp/liblink-sftp-e2e-{}", .{liblink.compat.nanoTimestamp()});
     defer allocator.free(tmp_root);
-    defer std.fs.cwd().deleteTree(tmp_root) catch {};
-    try std.fs.cwd().makePath(tmp_root);
+    defer liblink.compat.deleteTree(tmp_root) catch {};
+    try liblink.compat.makePath(tmp_root);
 
     var duplex = Duplex{ .allocator = allocator };
     defer duplex.deinit();

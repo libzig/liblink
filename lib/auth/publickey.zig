@@ -344,7 +344,7 @@ test "PublicKey - encode and decode" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const key_data = [_]u8{0x01} ** 32;
+    const key_data: [32]u8 = @splat(0x01);
     const public_key = PublicKey{
         .algorithm = .ssh_ed25519,
         .key_data = &key_data,
@@ -364,7 +364,7 @@ test "PublicKeyQuery - encode" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const key_data = [_]u8{0x02} ** 32;
+    const key_data: [32]u8 = @splat(0x02);
     const public_key = PublicKey{
         .algorithm = .ssh_ed25519,
         .key_data = &key_data,
@@ -383,13 +383,13 @@ test "PublicKeyAuthRequest - encode and decode" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const key_data = [_]u8{0x03} ** 32;
+    const key_data: [32]u8 = @splat(0x03);
     const public_key = PublicKey{
         .algorithm = .ssh_ed25519,
         .key_data = &key_data,
     };
 
-    const signature = [_]u8{0x99} ** 64;
+    const signature: [64]u8 = @splat(0x99);
 
     var request = try PublicKeyAuthRequest.init(allocator, "bob", "ssh-connection", public_key, &signature);
     defer request.deinit(allocator);
@@ -415,8 +415,8 @@ test "buildSignatureData - basic functionality" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const session_id = [_]u8{0xAA} ** 32;
-    const key_data = [_]u8{0x04} ** 32;
+    const session_id: [32]u8 = @splat(0xAA);
+    const key_data: [32]u8 = @splat(0x04);
     const public_key = PublicKey{
         .algorithm = .ssh_ed25519,
         .key_data = &key_data,
@@ -433,7 +433,7 @@ test "signEd25519 - basic functionality" {
     const allocator = testing.allocator;
 
     const data = "test data to sign";
-    const private_key = [_]u8{0x42} ** 64;
+    const private_key: [64]u8 = @splat(0x42);
 
     const signature = try signEd25519(allocator, data, &private_key);
     defer allocator.free(signature);
@@ -485,7 +485,7 @@ test "fingerprint - basic functionality" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const key_data = [_]u8{0x05} ** 32;
+    const key_data: [32]u8 = @splat(0x05);
     const public_key = PublicKey{
         .algorithm = .ssh_ed25519,
         .key_data = &key_data,
@@ -506,12 +506,12 @@ test "PublicKeyQuery - decode rejects signed request" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const key_data = [_]u8{0x06} ** 32;
+    const key_data: [32]u8 = @splat(0x06);
     const public_key = PublicKey{
         .algorithm = .ssh_ed25519,
         .key_data = &key_data,
     };
-    const signature = [_]u8{0xBB} ** 64;
+    const signature: [64]u8 = @splat(0xBB);
 
     var auth_request = try PublicKeyAuthRequest.init(allocator, "user", "ssh-connection", public_key, &signature);
     defer auth_request.deinit(allocator);

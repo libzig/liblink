@@ -60,10 +60,10 @@ test "Integration: network SFTP subsystem e2e" {
 
     try network_test_utils.requireEnvEnabled(allocator, "LIBLINK_NETWORK_SFTP_E2E");
 
-    const tmp_root = try std.fmt.allocPrint(allocator, "/tmp/liblink-net-sftp-e2e-{}", .{std.time.nanoTimestamp()});
+    const tmp_root = try std.fmt.allocPrint(allocator, "/tmp/liblink-net-sftp-e2e-{}", .{liblink.compat.nanoTimestamp()});
     defer allocator.free(tmp_root);
-    defer std.fs.cwd().deleteTree(tmp_root) catch {};
-    try std.fs.cwd().makePath(tmp_root);
+    defer liblink.compat.deleteTree(tmp_root) catch {};
+    try liblink.compat.makePath(tmp_root);
 
     var server_ctx = ServerThreadCtx{
         .base = .{

@@ -10,6 +10,7 @@ const auth = @import("auth/auth.zig");
 const known_hosts = @import("auth/known_hosts.zig");
 const channels = @import("channels/channels.zig");
 const sftp = @import("sftp/sftp.zig");
+const compat = @import("compat.zig");
 
 /// SSH/QUIC connection configuration
 pub const ConnectionConfig = struct {
@@ -68,7 +69,7 @@ pub const ServerConfig = struct {
     random: std.Random,
 };
 
-fn sockaddrStorageFromAddress(address: *const std.net.Address) std.posix.sockaddr.storage {
+fn sockaddrStorageFromAddress(address: *const compat.Address) std.posix.sockaddr.storage {
     var storage = std.mem.zeroes(std.posix.sockaddr.storage);
     const len = address.getOsSockLen();
     const dst: [*]u8 = @ptrCast(&storage);
@@ -174,7 +175,7 @@ pub const ClientConnection = struct {
         self.transport.deinit();
         self.allocator.destroy(self.transport);
         self.kex.deinit();
-        std.posix.close(self.socket);
+        compat.closeFd(self.socket);
     }
 
     /// Open a new SSH channel (maps to QUIC stream)
@@ -437,7 +438,7 @@ pub const ServerConnection = struct {
         self.channel_manager.deinit();
         self.transport.deinit();
         self.kex.deinit();
-        if (self.socket) |s| std.posix.close(s);
+        if (self.socket) |s| compat.closeFd(s);
     }
 
     /// Accept a new channel opened by client
@@ -633,7 +634,7 @@ pub const ConnectionListener = struct {
             .config = config,
             .udp_transport = udp_transport,
             .running = true,
-            .active_connections = std.ArrayList(*ServerConnection){},
+            .active_connections = .empty,
         };
     }
 
@@ -718,23 +719,23 @@ pub const ConnectionListener = struct {
         // Create a per-connection UDP socket connected to this specific client.
         // The kernel routes packets from this client to the connected socket,
         // keeping the listener socket free for new clients.
-        const conn_socket = try std.posix.socket(
+        const conn_socket = try compat.socket(
             init_result.client_address.any.family,
             std.posix.SOCK.DGRAM,
             std.posix.IPPROTO.UDP,
         );
-        errdefer std.posix.close(conn_socket);
+        errdefer compat.closeFd(conn_socket);
 
         const reuse: u32 = 1;
-        try std.posix.setsockopt(conn_socket, std.posix.SOL.SOCKET, std.posix.SO.REUSEADDR, std.mem.asBytes(&reuse));
-        try std.posix.setsockopt(conn_socket, std.posix.SOL.SOCKET, std.posix.SO.REUSEPORT, std.mem.asBytes(&reuse));
+        try compat.setsockopt(conn_socket, std.posix.SOL.SOCKET, std.posix.SO.REUSEADDR, std.mem.asBytes(&reuse));
+        try compat.setsockopt(conn_socket, std.posix.SOL.SOCKET, std.posix.SO.REUSEPORT, std.mem.asBytes(&reuse));
 
         // Bind to same address as listener
         const listen_addr = self.udp_transport.socket.address;
-        try std.posix.bind(conn_socket, &listen_addr.any, listen_addr.getOsSockLen());
+        try compat.bind(conn_socket, &listen_addr.any, listen_addr.getOsSockLen());
 
         // Connect to client — this filters incoming packets to only this client
-        try std.posix.connect(conn_socket, &init_result.client_address.any, init_result.client_address.getOsSockLen());
+        try compat.connect(conn_socket, &init_result.client_address.any, init_result.client_address.getOsSockLen());
 
         // Prepare client address for server transport (convert Address to sockaddr.storage)
         const client_storage = sockaddrStorageFromAddress(&init_result.client_address);
@@ -908,21 +909,21 @@ test "ServerConfig - initialization" {
 test "sockaddrStorageFromAddress preserves IPv4 addresses" {
     const testing = std.testing;
 
-    const address = try std.net.Address.parseIp4("127.0.0.1", 2222);
+    const address = try compat.Address.parseIp4("127.0.0.1", 2222);
     const storage = sockaddrStorageFromAddress(&address);
-    const roundtrip = std.net.Address.initPosix(@ptrCast(&storage));
+    const roundtrip = compat.Address.initPosix(@ptrCast(&storage));
 
-    try testing.expect(std.net.Address.eql(address, roundtrip));
+    try testing.expect(compat.Address.eql(address, roundtrip));
 }
 
 test "sockaddrStorageFromAddress preserves IPv6 addresses" {
     const testing = std.testing;
 
-    const address = try std.net.Address.parseIp6("2001:db8::1", 2222);
+    const address = try compat.Address.parseIp6("2001:db8::1", 2222);
     const storage = sockaddrStorageFromAddress(&address);
-    const roundtrip = std.net.Address.initPosix(@ptrCast(&storage));
+    const roundtrip = compat.Address.initPosix(@ptrCast(&storage));
 
-    try testing.expect(std.net.Address.eql(address, roundtrip));
+    try testing.expect(compat.Address.eql(address, roundtrip));
 }
 
 // Test helper: public key validator
@@ -951,7 +952,7 @@ test "ConnectionListener - init and shutdown" {
 
     // Generate Ed25519 keypair for testing
     const Ed25519 = std.crypto.sign.Ed25519;
-    const ed_keypair = Ed25519.KeyPair.generate();
+    const ed_keypair = Ed25519.KeyPair.generate(compat.io());
 
     var host_private_key: [64]u8 = undefined;
     @memcpy(&host_private_key, &ed_keypair.secret_key.bytes);

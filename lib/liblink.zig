@@ -61,6 +61,8 @@ pub const platform = struct {
     pub const user = @import("platform/user.zig");
 };
 
+pub const compat = @import("compat.zig");
+
 pub const ChannelData = @import("protocol/channel.zig").ChannelData;
 pub const ChannelExtendedData = @import("protocol/channel.zig").ChannelExtendedData;
 pub const ChannelRequest = @import("protocol/channel.zig").ChannelRequest;

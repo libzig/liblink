@@ -1,9 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-
-const c = @cImport({
-    @cInclude("pwd.h");
-});
+const c = std.c;
+const compat = @import("../compat.zig");
 
 /// System-level authentication
 ///
@@ -82,13 +80,13 @@ pub fn validatePublicKey(
     const user_cstr: [*:0]const u8 = @ptrCast(&user_buf);
 
     // Get user's home directory
-    const pwd = c.getpwnam(user_cstr);
-    if (pwd == null) {
+    const pwd = c.getpwnam(user_cstr) orelse {
         std.log.debug("User '{s}' not found on system", .{username});
         return false;
-    }
+    };
 
-    const home_dir = std.mem.span(pwd.*.pw_dir);
+    const dir_ptr = pwd.dir orelse return false;
+    const home_dir = std.mem.span(dir_ptr);
 
     // Build path to authorized_keys
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -98,16 +96,16 @@ pub fn validatePublicKey(
     };
 
     // Read authorized_keys file
-    const file = std.fs.openFileAbsolute(auth_keys_path, .{}) catch |err| {
+    const file = compat.openFile(auth_keys_path, .{}) catch |err| {
         std.log.debug("Failed to open authorized_keys: {}", .{err});
         return false;
     };
-    defer file.close();
+    defer compat.closeFile(file);
 
-    var allocator = std.heap.page_allocator;
+    const allocator = std.heap.page_allocator;
 
     // Read file content
-    const content = file.readToEndAlloc(allocator, 1024 * 1024) catch |err| {
+    const content = compat.fileReadToEndAlloc(file, allocator, 1024 * 1024) catch |err| {
         std.log.debug("Failed to read authorized_keys: {}", .{err});
         return false;
     };
@@ -133,7 +131,7 @@ pub fn validatePublicKey(
 test "validatePublicKey - invalid user" {
     const testing = std.testing;
 
-    const dummy_key = [_]u8{0} ** 32;
+    const dummy_key: [32]u8 = @splat(0);
     const result = validatePublicKey("nonexistent_user_12345", "ssh-ed25519", &dummy_key);
     try testing.expect(!result);
 }

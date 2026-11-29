@@ -37,7 +37,6 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
         .link_libc = true,
     });
-    liblink_module.addIncludePath(.{ .cwd_relative = "/usr/include" });
     liblink_module.addImport("libfast", libfast_module);
     liblink_module.addImport("libfast_transport", libfast_transport_module);
 

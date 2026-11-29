@@ -2,7 +2,7 @@ const std = @import("std");
 const liblink = @import("../../liblink.zig");
 
 pub const USERNAME = "e2e-user";
-pub const TEST_KEY_SEED: [32]u8 = [_]u8{0x42} ** 32;
+pub const TEST_KEY_SEED: [32]u8 = @splat(0x42);
 
 pub const READY_WAIT_MAX_ATTEMPTS: usize = 200;
 pub const READY_WAIT_SLEEP_MS: u64 = 5;
@@ -58,7 +58,7 @@ pub fn encodeHostKeyBlob(allocator: std.mem.Allocator, public_key: *const [32]u8
 }
 
 pub fn chooseTestPort(base: u16) u16 {
-    const ts: u64 = @intCast(std.time.nanoTimestamp());
+    const ts: u64 = @intCast(liblink.compat.nanoTimestamp());
     return base + @as(u16, @intCast(ts % 2000));
 }
 
@@ -67,7 +67,7 @@ pub fn startLocalTestServer(
     port: u16,
     random: std.Random,
 ) !RunningServer {
-    const ed_keypair = std.crypto.sign.Ed25519.KeyPair.generate();
+    const ed_keypair = std.crypto.sign.Ed25519.KeyPair.generate(liblink.compat.io());
     var host_private_key: [64]u8 = undefined;
     @memcpy(&host_private_key, &ed_keypair.secret_key.bytes);
 
@@ -150,7 +150,7 @@ pub fn connectAuthenticatedClient(
 }
 
 pub fn requireEnvEnabled(allocator: std.mem.Allocator, env_var: []const u8) !void {
-    const enabled = std.process.getEnvVarOwned(allocator, env_var) catch |err| switch (err) {
+    const enabled = liblink.compat.getEnvVarOwned(allocator, env_var) catch |err| switch (err) {
         error.EnvironmentVariableNotFound => return error.SkipZigTest,
         else => return err,
     };
@@ -162,7 +162,7 @@ pub fn requireEnvEnabled(allocator: std.mem.Allocator, env_var: []const u8) !voi
 pub fn waitForReadyFlag(ready: *std.atomic.Value(bool), max_attempts: usize, sleep_ms: u64) bool {
     var wait_count: usize = 0;
     while (!ready.load(.acquire) and wait_count < max_attempts) : (wait_count += 1) {
-        std.Thread.sleep(sleep_ms * std.time.ns_per_ms);
+        liblink.compat.sleepNs(sleep_ms * std.time.ns_per_ms);
     }
     return ready.load(.acquire);
 }
@@ -178,12 +178,12 @@ pub fn waitForServerReady(base: *CommonServerThreadCtx) !void {
 }
 
 pub fn waitForSessionChannel(server_conn: *liblink.connection.ServerConnection, timeout_ms: u32) !u64 {
-    const deadline_ms = std.time.milliTimestamp() + @as(i64, @intCast(timeout_ms));
-    while (std.time.milliTimestamp() < deadline_ms) {
+    const deadline_ms = liblink.compat.milliTimestamp() + @as(i64, @intCast(timeout_ms));
+    while (liblink.compat.milliTimestamp() < deadline_ms) {
         server_conn.transport.poll(50) catch {};
 
         const stream_id = server_conn.acceptChannel() catch {
-            std.Thread.sleep(2 * std.time.ns_per_ms);
+            liblink.compat.sleepNs(2 * std.time.ns_per_ms);
             continue;
         };
         return stream_id;
@@ -199,9 +199,9 @@ pub fn waitForChannelRequestType(
     timeout_ms: u32,
 ) ![]u8 {
     var request_buf: [4096]u8 = undefined;
-    const deadline_ms = std.time.milliTimestamp() + @as(i64, @intCast(timeout_ms));
+    const deadline_ms = liblink.compat.milliTimestamp() + @as(i64, @intCast(timeout_ms));
 
-    while (std.time.milliTimestamp() < deadline_ms) {
+    while (liblink.compat.milliTimestamp() < deadline_ms) {
         server_conn.transport.poll(50) catch {};
 
         const len = server_conn.transport.receiveFromStream(stream_id, &request_buf) catch continue;

@@ -92,8 +92,8 @@ test "deriveQuicSecrets produces different secrets" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const k = [_]u8{0xAA} ** 32;
-    const h = [_]u8{0xBB} ** 32;
+    const k: [32]u8 = @splat(0xAA);
+    const h: [32]u8 = @splat(0xBB);
 
     const secrets = try deriveQuicSecrets(&k, &h, allocator);
 
@@ -115,8 +115,8 @@ test "deriveQuicSecrets is deterministic" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const k = [_]u8{0xCC} ** 32;
-    const h = [_]u8{0xDD} ** 32;
+    const k: [32]u8 = @splat(0xCC);
+    const h: [32]u8 = @splat(0xDD);
 
     const secrets1 = try deriveQuicSecrets(&k, &h, allocator);
     const secrets2 = try deriveQuicSecrets(&k, &h, allocator);

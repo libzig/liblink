@@ -551,9 +551,9 @@ pub const PtyManager = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        // Close FDs
-        std.posix.close(self.master_fd);
-        std.posix.close(self.slave_fd);
+        const compat = @import("../compat.zig");
+        compat.closeFd(self.master_fd);
+        compat.closeFd(self.slave_fd);
     }
 
     /// Set terminal window size
@@ -566,12 +566,14 @@ pub const PtyManager = struct {
 
     /// Read data from PTY master
     pub fn read(self: *Self, buffer: []u8) !usize {
-        return std.posix.read(self.master_fd, buffer);
+        const compat = @import("../compat.zig");
+        return compat.readFd(self.master_fd, buffer);
     }
 
     /// Write data to PTY master
     pub fn write(self: *Self, data: []const u8) !usize {
-        return std.posix.write(self.master_fd, data);
+        const compat = @import("../compat.zig");
+        return compat.writeFd(self.master_fd, data);
     }
 };
 
