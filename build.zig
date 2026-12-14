@@ -24,12 +24,6 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const libfast_module = libfast_dep.module("libfast");
-    const libfast_transport_module = b.createModule(.{
-        .root_source_file = libfast_dep.path("lib/transport.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
 
     const liblink_module = b.createModule(.{
         .root_source_file = b.path("lib/liblink.zig"),
@@ -38,7 +32,6 @@ pub fn build(b: *std.Build) !void {
         .link_libc = true,
     });
     liblink_module.addImport("libfast", libfast_module);
-    liblink_module.addImport("libfast_transport", libfast_transport_module);
 
     const liblink_export = b.addModule("liblink", .{
         .root_source_file = b.path("lib/liblink.zig"),
@@ -47,7 +40,6 @@ pub fn build(b: *std.Build) !void {
         .link_libc = true,
     });
     liblink_export.addImport("libfast", libfast_module);
-    liblink_export.addImport("libfast_transport", libfast_transport_module);
 
     const lib = b.addLibrary(.{
         .name = "liblink",

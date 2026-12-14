@@ -1,5 +1,5 @@
 const std = @import("std");
-const libfast_transport = @import("libfast_transport");
+const libfast_transport = @import("libfast").quic_transport;
 
 /// LibLink adapter around libfast transport implementation.
 ///

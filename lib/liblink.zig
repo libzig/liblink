@@ -50,6 +50,7 @@ pub const channels = @import("channels/channels.zig");
 pub const sftp = @import("sftp/sftp.zig");
 
 pub const connection = @import("connection.zig");
+pub const attached = @import("attached.zig");
 
 pub const server = struct {
     pub const daemon = @import("server/daemon.zig");
